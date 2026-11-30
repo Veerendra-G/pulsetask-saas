@@ -90,3 +90,24 @@ class AIParseTaskResponse(BaseModel):
     dueDate: Optional[str] = None
     tags: List[str] = []
     source: str = "gemini" # 'gemini' or 'heuristic'
+
+# --- Two-Way Conversational Personal Assistant Models ---
+class AssistantMessage(BaseModel):
+    role: str
+    text: str
+
+class AIAssistantRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="User spoken instruction")
+    currentDate: Optional[str] = None
+    existingProjects: Optional[List[str]] = Field(default_factory=list)
+    tasks: Optional[List[dict]] = Field(default_factory=list, description="Current tasks context")
+    history: Optional[List[AssistantMessage]] = Field(default_factory=list, description="Recent conversation history")
+    apiKey: Optional[str] = None
+
+class AIAssistantResponse(BaseModel):
+    reply: str
+    action: str = "chat" # 'create_task' | 'complete_task' | 'delete_task' | 'update_task' | 'list_tasks' | 'chat'
+    taskData: Optional[dict] = None
+    targetTaskId: Optional[str] = None
+    updates: Optional[dict] = None
+    source: str = "gemini"

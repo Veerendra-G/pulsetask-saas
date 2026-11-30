@@ -805,6 +805,25 @@
         setEditingTask(null);
       };
 
+      const handleAssistantUpdateTask = async (id, updates) => {
+        if (!id || !updates) return;
+        if (updates.status === "completed" && typeof confetti === "function") {
+          confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
+        }
+        setTasks(prev => prev.map(t => t.id === id ? { ...t, ...updates } : t));
+        if (dbStatus === "connected") {
+          try {
+            await fetch(`${API_BASE}/tasks/${id}`, {
+              method: "PUT",
+              headers: getAuthHeaders(),
+              body: JSON.stringify(updates),
+            });
+          } catch (e) {
+            console.error("DB assistant update error", e);
+          }
+        }
+      };
+
       const handleDeleteTask = async (id) => {
         const deleted = tasks.find(t => t.id === id);
         setTasks(prev => prev.filter(t => t.id !== id));
@@ -1652,11 +1671,14 @@
             onAuthSuccess={handleAuthSuccess}
           />
 
-          {/* ===================== VOICE TASK MODAL ===================== */}
+          {/* ===================== VOICE TASK MODAL (TWO-WAY PERSONAL ASSISTANT) ===================== */}
           <VoiceTaskModal
             isOpen={isVoiceModalOpen}
             onClose={() => setIsVoiceModalOpen(false)}
             onSaveTask={handleSaveTask}
+            onUpdateTask={handleAssistantUpdateTask}
+            onDeleteTask={handleDeleteTask}
+            tasks={tasks}
             projects={PROJECTS}
             geminiApiKey={geminiApiKey}
             onOpenSettings={() => setIsAiSettingsOpen(true)}
@@ -1933,253 +1955,532 @@
       };
     }
 
-    // --- VOICE TASK MODAL COMPONENT (AI AUTO-CATEGORIZATION) ---
-    function VoiceTaskModal({ isOpen, onClose, onSaveTask, projects, geminiApiKey, onOpenSettings }) {
-      if (!isOpen) return null;
+    // --- CLIENT-SIDE HEURISTIC PERSONAL ASSISTANT (TWO-WAY OFFLINE FALLBACK) ---
+    function clientHeuristicAssistant(text, todayStr, projectsList = [], tasks = []) {
+      const clean = (text || "").trim();
+      const lower = clean.toLowerCase();
 
-      const [isListening, setIsListening] = useState(false);
-      const [transcript, setTranscript] = useState("");
+      const findMatch = (query, list) => {
+        const stop = new Set(["mark", "complete", "completed", "finish", "finished", "done", "delete", "remove", "cancel", "task", "the", "my", "as", "with", "please", "that", "this", "for", "from"]);
+        const qWords = (lower.match(/[a-z0-9]+/g) || []).filter(w => !stop.has(w));
+        if (!qWords.length) return null;
+        let best = null;
+        let bestScore = 0;
+        for (const t of list) {
+          const tl = (t.title || "").toLowerCase();
+          const score = qWords.reduce((acc, w) => acc + (tl.includes(w) || (w.length >= 4 && tl.includes(w.slice(0, 4))) ? 1 : 0), 0);
+          if (score > bestScore) {
+            bestScore = score;
+            best = t;
+          }
+        }
+        return bestScore > 0 ? best : null;
+      };
+
+      if (/^(?:hi|hello|hey|good morning|good afternoon|good evening|how are you|who are you|what can you do)\b/i.test(lower)) {
+        const openCount = tasks.filter(t => t.status !== "completed").length;
+        return {
+          reply: `Hi! I'm your PulseTask personal assistant. You currently have ${openCount} open tasks. You can tell me to add a task, check what's due today, or mark a task as done.`,
+          action: "chat",
+          source: "heuristic"
+        };
+      }
+
+      if (/^(?:thanks|thank you|bye|goodbye|stop|nothing else|that\x27s all)\b/i.test(lower)) {
+        return {
+          reply: "You're welcome! Let me know whenever you need help managing your tasks.",
+          action: "chat",
+          source: "heuristic"
+        };
+      }
+
+      if (/\b(?:mark|complete|completed|finish|finished|done with)\b/i.test(lower) && !/\b(?:add|create|new|remind)\b/i.test(lower)) {
+        const openTasks = tasks.filter(t => t.status !== "completed");
+        const match = findMatch(lower, openTasks.length ? openTasks : tasks);
+        if (match) {
+          return {
+            reply: `Done! I've marked '${match.title}' as completed.`,
+            action: "complete_task",
+            targetTaskId: match.id,
+            updates: { status: "completed" },
+            source: "heuristic"
+          };
+        }
+        return {
+          reply: "I couldn't find an open task matching that name. Could you say the task title again?",
+          action: "chat",
+          source: "heuristic"
+        };
+      }
+
+      if (/\b(?:delete|remove|trash|cancel)\b/i.test(lower) && !/\b(?:add|create|new)\b/i.test(lower)) {
+        const match = findMatch(lower, tasks);
+        if (match) {
+          return {
+            reply: `Got it. I've deleted '${match.title}' from your workspace.`,
+            action: "delete_task",
+            targetTaskId: match.id,
+            source: "heuristic"
+          };
+        }
+        return {
+          reply: "I couldn't find a task matching that name to delete.",
+          action: "chat",
+          source: "heuristic"
+        };
+      }
+
+      const isExplicitCreate = /^\s*(?:please\s+)?(?:add|create|remind\s+me|schedule|new\s+task|make\s+a\s+task)\b/i.test(lower);
+      if (!isExplicitCreate && /\b(?:what(?:\x27s|\s+is|\s+are)?\s+(?:my\s+)?(?:tasks?|schedule|urgent|due)|what\s+tasks|what\s+do\s+i\s+have|list|show|read|check|how\s+many|any\s+tasks|my\s+schedule|summarize|summary|prioritize)\b/i.test(lower)) {
+        const openTasks = tasks.filter(t => t.status !== "completed");
+        let filtered = openTasks;
+        let label = "open";
+        if (lower.includes("today")) {
+          filtered = openTasks.filter(t => t.dueDate === todayStr);
+          label = "due today";
+        } else if (lower.includes("urgent") || lower.includes("high")) {
+          filtered = openTasks.filter(t => t.priority === "urgent" || t.priority === "high");
+          label = "high priority or urgent";
+        } else {
+          const projMatch = projectsList.find(p => p !== "All Projects" && lower.includes(p.toLowerCase()));
+          if (projMatch) {
+            filtered = openTasks.filter(t => (t.project || "").toLowerCase() === projMatch.toLowerCase());
+            label = `in ${projMatch}`;
+          }
+        }
+        if (!filtered.length) {
+          return {
+            reply: `You have no ${label} tasks right now. Would you like me to add one?`,
+            action: "list_tasks",
+            source: "heuristic"
+          };
+        }
+        const topTitles = filtered.slice(0, 3).map(t => t.title).join(", ");
+        const more = filtered.length > 3 ? ` plus ${filtered.length - 3} more` : "";
+        return {
+          reply: `You have ${filtered.length} ${label} tasks: ${topTitles}${more}. Would you like to add or complete any of these?`,
+          action: "list_tasks",
+          source: "heuristic"
+        };
+      }
+
+      const parsed = clientHeuristicParseTask(clean, todayStr, projectsList);
+      return {
+        reply: `Added '${parsed.title}' to ${parsed.project} with ${parsed.priority} priority, due ${parsed.dueDate}. Anything else?`,
+        action: "create_task",
+        taskData: parsed,
+        source: "heuristic"
+      };
+    }
+
+    // --- TWO-WAY VOICE PERSONAL ASSISTANT MODAL ---
+    function VoiceTaskModal(props) {
+      if (!props.isOpen) return null;
+      return <VoiceAssistantSession {...props} />;
+    }
+
+    function VoiceAssistantSession({ onClose, onSaveTask, onUpdateTask, onDeleteTask, tasks = [], projects = [], geminiApiKey, onOpenSettings }) {
+      const [status, setStatus] = useState("idle"); // 'idle' | 'listening' | 'thinking' | 'speaking'
       const [interimText, setInterimText] = useState("");
-      const [isProcessing, setIsProcessing] = useState(false);
-      const [parsedTask, setParsedTask] = useState(null);
+      const [inputText, setInputText] = useState("");
+      const [voiceEnabled, setVoiceEnabled] = useState(true);
+      const [handsFree, setHandsFree] = useState(true);
       const [error, setError] = useState(null);
-      const [speechSupported, setSpeechSupported] = useState(true);
-      const [manualText, setManualText] = useState("");
+      const [messages, setMessages] = useState(() => {
+        const openCount = tasks.filter(t => t.status !== "completed").length;
+        return [
+          {
+            id: "welcome",
+            role: "assistant",
+            text: `Hi! I'm your PulseTask assistant. You have ${openCount} open tasks. Tell me to add a task, check your schedule, or mark something done.`,
+            action: "chat",
+            time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          }
+        ];
+      });
+
       const recognitionRef = useRef(null);
+      const silenceTimerRef = useRef(null);
+      const pendingUtteranceRef = useRef("");
+      const messagesEndRef = useRef(null);
+      const handsFreeRef = useRef(handsFree);
+      const voiceEnabledRef = useRef(voiceEnabled);
+      const isMountedRef = useRef(true);
+      const tasksRef = useRef(tasks);
+      const messagesRef = useRef(messages);
+
+      useEffect(() => { handsFreeRef.current = handsFree; }, [handsFree]);
+      useEffect(() => { voiceEnabledRef.current = voiceEnabled; }, [voiceEnabled]);
+      useEffect(() => { tasksRef.current = tasks; }, [tasks]);
+      useEffect(() => { messagesRef.current = messages; }, [messages]);
 
       useEffect(() => {
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SpeechRec) {
-          setSpeechSupported(false);
-          return;
+        if (messagesEndRef.current) {
+          messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
         }
+      }, [messages, interimText, status]);
 
-        try {
-          const rec = new SpeechRec();
-          rec.continuous = true;
-          rec.interimResults = true;
-          rec.lang = "en-US";
-
-          rec.onstart = () => {
-            setIsListening(true);
-            setError(null);
-          };
-
-          rec.onresult = (event) => {
-            let finalStr = "";
-            let interimStr = "";
-            for (let i = 0; i < event.results.length; i++) {
-              if (event.results[i].isFinal) {
-                finalStr += event.results[i][0].transcript + " ";
-              } else {
-                interimStr += event.results[i][0].transcript;
-              }
-            }
-            if (finalStr) {
-              setTranscript(prev => (prev ? prev.trim() + " " : "") + finalStr.trim());
-            }
-            setInterimText(interimStr);
-          };
-
-          rec.onerror = (e) => {
-            console.warn("Speech recognition notice:", e.error);
-            if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-              setError("Microphone permission was denied. You can still type your task naturally below.");
-            } else if (e.error !== "no-speech") {
-              setError(`Voice capture notice: ${e.error}`);
-            }
-            setIsListening(false);
-          };
-
-          rec.onend = () => {
-            setIsListening(false);
-            setInterimText("");
-          };
-
-          recognitionRef.current = rec;
-          try {
-            rec.start();
-          } catch (_) {}
-        } catch (err) {
-          console.warn("Speech init notice:", err);
-          setSpeechSupported(false);
-        }
-
-        return () => {
-          if (recognitionRef.current) {
-            try { recognitionRef.current.stop(); } catch (_) {}
-          }
-        };
-      }, []);
-
-      const toggleListening = () => {
-        if (!recognitionRef.current) return;
-        if (isListening) {
-          try { recognitionRef.current.stop(); } catch (_) {}
-          setIsListening(false);
-        } else {
-          setError(null);
-          try {
-            recognitionRef.current.start();
-            setIsListening(true);
-          } catch (_) {}
+      const stopSpeaking = () => {
+        if (window.speechSynthesis) {
+          try { window.speechSynthesis.cancel(); } catch (_) {}
         }
       };
 
-      const handleProcessAI = async (textToProcess) => {
-        const text = (textToProcess || transcript || manualText || interimText).trim();
-        if (!text) {
-          setError("Please speak or type a task first.");
+      const startListening = () => {
+        if (!recognitionRef.current || !isMountedRef.current) return;
+        stopSpeaking();
+        pendingUtteranceRef.current = "";
+        setInterimText("");
+        setError(null);
+        try {
+          recognitionRef.current.start();
+        } catch (_) {
+          // Already started
+        }
+      };
+
+      const stopListening = () => {
+        if (silenceTimerRef.current) {
+          clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = null;
+        }
+        if (recognitionRef.current) {
+          try { recognitionRef.current.stop(); } catch (_) {}
+        }
+      };
+
+      const speakText = (textToSpeak, resumeAfter = true) => {
+        if (!isMountedRef.current) return;
+        if (!voiceEnabledRef.current || !window.speechSynthesis) {
+          if (resumeAfter && handsFreeRef.current) {
+            setTimeout(() => startListening(), 250);
+          } else {
+            setStatus("idle");
+          }
           return;
         }
 
-        if (isListening && recognitionRef.current) {
-          try { recognitionRef.current.stop(); } catch (_) {}
-          setIsListening(false);
-        }
+        stopListening();
+        stopSpeaking();
+        setStatus("speaking");
 
-        setIsProcessing(true);
+        try {
+          const utter = new SpeechSynthesisUtterance(textToSpeak);
+          utter.rate = 1.04;
+          utter.pitch = 1.0;
+          const voices = window.speechSynthesis.getVoices() || [];
+          const preferred = voices.find(v => /google us english|aria|jenny|samantha|natural/i.test(v.name) && v.lang.startsWith("en")) ||
+                            voices.find(v => v.lang.startsWith("en"));
+          if (preferred) utter.voice = preferred;
+
+          utter.onend = () => {
+            if (!isMountedRef.current) return;
+            if (resumeAfter && handsFreeRef.current) {
+              setStatus("listening");
+              setTimeout(() => startListening(), 200);
+            } else {
+              setStatus("idle");
+            }
+          };
+
+          utter.onerror = () => {
+            if (!isMountedRef.current) return;
+            setStatus("idle");
+          };
+
+          window.speechSynthesis.speak(utter);
+        } catch (e) {
+          console.warn("SpeechSynthesis notice:", e);
+          setStatus("idle");
+        }
+      };
+
+      const handleInstruction = async (rawText) => {
+        const text = (rawText || "").trim();
+        if (!text || !isMountedRef.current) return;
+
+        stopListening();
+        stopSpeaking();
+        setInterimText("");
+        setInputText("");
         setError(null);
+        setStatus("thinking");
+
+        const userMsg = {
+          id: "u-" + Date.now(),
+          role: "user",
+          text,
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        };
+        const updatedHistory = [...messagesRef.current, userMsg];
+        setMessages(updatedHistory);
 
         const projectNames = (projects || []).map(p => p.name).filter(n => n && n !== "All Projects");
         const todayStr = new Date().toISOString().split("T")[0];
+        const activeKey = geminiApiKey || localStorage.getItem("pulsetask_gemini_api_key") || "";
 
+        let result = null;
+
+        // 1. Try Backend /api/ai/assistant
         try {
-          const activeKey = geminiApiKey || localStorage.getItem("pulsetask_gemini_api_key") || "";
-          let parsed = null;
+          const res = await fetch(`${API_BASE}/ai/assistant`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text,
+              currentDate: todayStr,
+              existingProjects: projectNames,
+              tasks: tasksRef.current.slice(0, 25),
+              history: updatedHistory.slice(-6).map(m => ({ role: m.role, text: m.text })),
+              apiKey: activeKey || undefined
+            })
+          });
+          if (res.ok) {
+            result = await res.json();
+          }
+        } catch (e) {
+          console.warn("Backend assistant notice:", e);
+        }
 
-          // Attempt 1: Call PulseTask Backend /api/ai/parse-task
+        // 2. Try Direct Gemini Flash if backend didn't respond & client has API key
+        if (!result && activeKey) {
           try {
-            const res = await fetch(`${API_BASE}/ai/parse-task`, {
+            const compactTasks = tasksRef.current.slice(0, 25).map(t => ({
+              id: t.id, title: t.title, status: t.status, priority: t.priority, project: t.project, dueDate: t.dueDate
+            }));
+            const prompt = [
+              `You are PulseTask AI, a warm, concise two-way voice personal assistant.`,
+              `Current date: ${todayStr}. Projects: [${projectNames.join(", ")}].`,
+              `Tasks: ${JSON.stringify(compactTasks)}.`,
+              `User said: "${text}"`,
+              `Return JSON with keys: reply (1-2 natural spoken sentences), action (create_task|complete_task|delete_task|update_task|list_tasks|chat), taskData (title, description, project, priority, dueDate, tags), targetTaskId, updates.`
+            ].join("\n");
+            const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${activeKey}`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                text: text,
-                currentDate: todayStr,
-                existingProjects: projectNames,
-                apiKey: activeKey || undefined
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
               })
             });
-            if (res.ok) {
-              parsed = await res.json();
+            if (gRes.ok) {
+              const gData = await gRes.json();
+              const rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (rawJson) {
+                result = JSON.parse(rawJson);
+                result.source = "gemini";
+              }
             }
-          } catch (e) {
-            console.warn("Backend AI parse fallback notice:", e);
+          } catch (gErr) {
+            console.warn("Direct Gemini assistant notice:", gErr);
           }
+        }
 
-          // Attempt 2: Direct Gemini Flash call if client provided key
-          if (!parsed && activeKey) {
-            try {
-              const prompt = `You are an AI task assistant for PulseTask SaaS. Current date: ${todayStr}. Available projects: [${projectNames.join(", ")}].
-Parse this task voice transcript: "${text}".
-Return JSON with:
-- "title": Concise task title (clean imperative without filler words)
-- "description": Context or details mentioned (or empty string)
-- "project": Best matching project from list or appropriate category
-- "priority": "urgent" | "high" | "medium" | "low"
-- "dueDate": YYYY-MM-DD
-- "tags": ["tag1", "tag2"]`;
+        // 3. Offline Heuristic Fallback
+        if (!result) {
+          result = clientHeuristicAssistant(text, todayStr, projectNames, tasksRef.current);
+        }
 
-              const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${activeKey}`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }],
-                  generationConfig: { responseMimeType: "application/json", temperature: 0.1 }
-                })
-              });
-              if (gRes.ok) {
-                const gData = await gRes.json();
-                const rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text;
-                if (rawJson) {
-                  parsed = JSON.parse(rawJson);
-                  parsed.source = "gemini";
+        // Execute the assistant's action on workspace state & Neon DB
+        let badge = null;
+        if (result.action === "create_task" && result.taskData && result.taskData.title) {
+          onSaveTask({
+            title: result.taskData.title,
+            description: result.taskData.description || "",
+            project: result.taskData.project || "Engineering",
+            priority: result.taskData.priority || "medium",
+            dueDate: result.taskData.dueDate || todayStr,
+            status: "todo",
+            tags: result.taskData.tags || []
+          });
+          if (typeof confetti === "function") {
+            confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
+          }
+          badge = `✅ Added to ${result.taskData.project || "Engineering"}`;
+        } else if (result.action === "complete_task" && result.targetTaskId && onUpdateTask) {
+          onUpdateTask(result.targetTaskId, { status: "completed" });
+          badge = "✔️ Marked Completed";
+        } else if (result.action === "update_task" && result.targetTaskId && result.updates && onUpdateTask) {
+          onUpdateTask(result.targetTaskId, result.updates);
+          badge = "✏️ Task Updated";
+        } else if (result.action === "delete_task" && result.targetTaskId && onDeleteTask) {
+          onDeleteTask(result.targetTaskId);
+          badge = "🗑️ Task Deleted";
+        } else if (result.action === "list_tasks") {
+          badge = "📋 Workspace Summary";
+        }
+
+        const assistantMsg = {
+          id: "a-" + Date.now(),
+          role: "assistant",
+          text: result.reply,
+          action: result.action,
+          badge,
+          source: result.source,
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        };
+
+        if (!isMountedRef.current) return;
+        setMessages(prev => [...prev, assistantMsg]);
+
+        const shouldContinue = !/^(?:thanks|thank you|bye|goodbye|stop|nothing else|that\x27s all)\b/i.test(text);
+        speakText(result.reply, shouldContinue);
+      };
+
+      // Initialize Web Speech Recognition + welcome greeting
+      useEffect(() => {
+        isMountedRef.current = true;
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        if (SpeechRec) {
+          try {
+            const rec = new SpeechRec();
+            rec.continuous = true;
+            rec.interimResults = true;
+            rec.lang = "en-US";
+
+            rec.onstart = () => {
+              if (!isMountedRef.current) return;
+              setStatus("listening");
+              setError(null);
+            };
+
+            rec.onresult = (event) => {
+              if (!isMountedRef.current) return;
+              let finalChunk = "";
+              let interimChunk = "";
+              for (let i = event.resultIndex; i < event.results.length; i++) {
+                if (event.results[i].isFinal) {
+                  finalChunk += event.results[i][0].transcript + " ";
+                } else {
+                  interimChunk += event.results[i][0].transcript;
                 }
               }
-            } catch (gErr) {
-              console.warn("Direct Gemini notice:", gErr);
-            }
+
+              if (finalChunk.trim()) {
+                pendingUtteranceRef.current = (pendingUtteranceRef.current + " " + finalChunk).trim();
+              }
+              setInterimText((pendingUtteranceRef.current + " " + interimChunk).trim());
+
+              // Reset silence auto-submit timer when user speaks
+              if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+              if (pendingUtteranceRef.current) {
+                silenceTimerRef.current = setTimeout(() => {
+                  const toSend = pendingUtteranceRef.current.trim();
+                  if (toSend && isMountedRef.current) {
+                    pendingUtteranceRef.current = "";
+                    handleInstruction(toSend);
+                  }
+                }, 1100);
+              }
+            };
+
+            rec.onerror = (e) => {
+              if (!isMountedRef.current) return;
+              if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+                setError("Microphone permission denied. You can still chat by typing below.");
+                setStatus("idle");
+              } else if (e.error !== "no-speech" && e.error !== "aborted") {
+                setStatus("idle");
+              }
+            };
+
+            rec.onend = () => {
+              if (!isMountedRef.current) return;
+              setStatus(prev => (prev === "listening" ? "idle" : prev));
+            };
+
+            recognitionRef.current = rec;
+          } catch (err) {
+            console.warn("Speech init error:", err);
           }
+        } else {
+          setError("Voice recognition is unavailable in this browser. Type your instructions below.");
+        }
 
-          // Attempt 3: Client-side Smart Heuristic Parser fallback
-          if (!parsed) {
-            parsed = clientHeuristicParseTask(text, todayStr, projectNames);
+        // Greet user verbally and start listening
+        const openCount = tasksRef.current.filter(t => t.status !== "completed").length;
+        speakText(`Hi! You have ${openCount} open tasks. How can I help?`, true);
+
+        return () => {
+          isMountedRef.current = false;
+          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          if (recognitionRef.current) {
+            try { recognitionRef.current.stop(); } catch (_) {}
           }
+          stopSpeaking();
+        };
+      }, []);
 
-          setParsedTask(parsed);
-        } catch (err) {
-          console.error("AI parsing error:", err);
-          setError("Failed to parse task. You can still create it manually.");
-        } finally {
-          setIsProcessing(false);
+      const handleMicToggle = () => {
+        if (status === "listening") {
+          const pending = (pendingUtteranceRef.current || interimText).trim();
+          stopListening();
+          if (pending) {
+            handleInstruction(pending);
+          } else {
+            setStatus("idle");
+          }
+        } else {
+          startListening();
         }
       };
-
-      const handleConfirmSave = () => {
-        if (!parsedTask || !parsedTask.title) return;
-        onSaveTask({
-          title: parsedTask.title,
-          description: parsedTask.description || "",
-          project: parsedTask.project || "Engineering",
-          priority: parsedTask.priority || "medium",
-          dueDate: parsedTask.dueDate || new Date().toISOString().split("T")[0],
-          status: "todo",
-          tags: parsedTask.tags || []
-        });
-        if (typeof confetti === "function") {
-          confetti({ particleCount: 60, spread: 70, origin: { y: 0.7 } });
-        }
-        onClose();
-      };
-
-      const resetForAnother = () => {
-        setTranscript("");
-        setInterimText("");
-        setManualText("");
-        setParsedTask(null);
-        setError(null);
-        if (recognitionRef.current) {
-          try { recognitionRef.current.start(); } catch (_) {}
-        }
-      };
-
-      const displayText = transcript + (interimText ? (transcript ? " " : "") + interimText : "");
 
       return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white dark:bg-[#111827] w-full max-w-lg rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 sm:p-7 relative overflow-hidden">
-            
-            {/* Top decorative gradient glow */}
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white dark:bg-[#111827] w-full max-w-lg rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[88vh] relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-purple-500 via-indigo-500 to-pink-500"></div>
 
             {/* Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex-shrink-0">
               <div className="flex items-center space-x-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-purple-500/25">
-                  <Icon name="mic" className="w-5 h-5" />
+                <div className={`w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-md ${
+                  status === "listening" ? "bg-gradient-to-tr from-red-500 to-purple-600 animate-pulse" :
+                  status === "speaking" ? "bg-gradient-to-tr from-emerald-500 to-teal-600" :
+                  "bg-gradient-to-tr from-purple-600 to-indigo-600"
+                }`}>
+                  <Icon name={status === "speaking" ? "volume2" : "mic"} className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="flex items-center space-x-2">
-                    <h3 className="font-bold text-base text-slate-900 dark:text-white">Voice Task Assistant</h3>
+                    <h3 className="font-bold text-base text-slate-900 dark:text-white">Personal Voice Assistant</h3>
                     <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                      GEMINI AI
+                      2-WAY AI
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Speak naturally to auto-categorize into the right project</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {status === "listening" ? "🎙️ Listening... speak naturally" :
+                     status === "thinking" ? "🧠 Thinking..." :
+                     status === "speaking" ? "🔊 Speaking... (tap mic to interrupt)" :
+                     "Tap mic or type an instruction"}
+                  </p>
                 </div>
               </div>
+
               <div className="flex items-center space-x-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !voiceEnabled;
+                    setVoiceEnabled(next);
+                    if (!next) stopSpeaking();
+                  }}
+                  className={`p-2 rounded-xl transition-colors ${voiceEnabled ? "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40" : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"}`}
+                  title={voiceEnabled ? "Assistant Voice On (click to mute)" : "Assistant Voice Muted"}
+                >
+                  <Icon name="volume2" className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={onOpenSettings}
                   className="p-2 text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  title="Configure Gemini API Key"
+                  title="Gemini API Key Settings"
                 >
                   <Icon name="key" className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => { stopSpeaking(); stopListening(); onClose(); }}
                   className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <Icon name="close" className="w-5 h-5" />
@@ -2187,229 +2488,152 @@ Return JSON with:
               </div>
             </div>
 
-            {/* Body */}
-            <div className="py-4 space-y-4">
-
+            {/* Conversation History Thread */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-slate-50/60 dark:bg-[#0b0f19]/60">
               {error && (
-                <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-red-600 dark:text-red-400 text-xs">
+                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-red-600 dark:text-red-400 text-xs">
                   ⚠️ {error}
                 </div>
               )}
 
-              {/* STAGE 1: PARSED RESULT PREVIEW */}
-              {parsedTask ? (
-                <div className="space-y-4 animate-fadeIn">
-                  <div className="p-4 bg-purple-50/70 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-900/40 rounded-2xl space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-400 flex items-center space-x-1">
-                        <Icon name="sparkles" className="w-3.5 h-3.5" />
-                        <span>AI Auto-Categorized Task</span>
-                      </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-purple-200/60 dark:border-purple-800/60">
-                        {parsedTask.source === "gemini" ? "✨ Gemini 1.5/2.0 Flash" : "⚡ Smart NLP Engine"}
-                      </span>
-                    </div>
-
-                    <div>
-                      <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Title</label>
-                      <input
-                        type="text"
-                        value={parsedTask.title}
-                        onChange={(e) => setParsedTask(prev => ({ ...prev, title: e.target.value }))}
-                        className="w-full bg-white dark:bg-slate-900 font-semibold text-sm text-slate-900 dark:text-white px-3 py-2 rounded-xl border border-purple-200 dark:border-purple-800 outline-none"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 text-xs">
-                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Category</span>
-                        <select
-                          value={parsedTask.project}
-                          onChange={(e) => setParsedTask(prev => ({ ...prev, project: e.target.value }))}
-                          className="w-full bg-transparent font-bold text-xs text-purple-700 dark:text-purple-300 outline-none mt-0.5 cursor-pointer"
+              {messages.map((m) => (
+                <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                  <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs shadow-sm ${
+                    m.role === "user"
+                      ? "bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-br-sm"
+                      : "bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 rounded-bl-sm"
+                  }`}>
+                    {m.role === "assistant" && (
+                      <div className="flex items-center justify-between space-x-3 mb-1">
+                        <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400 flex items-center space-x-1">
+                          <Icon name="sparkles" className="w-3 h-3" />
+                          <span>PulseTask Assistant</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => speakText(m.text, false)}
+                          className="text-slate-400 hover:text-purple-500 transition-colors"
+                          title="Replay voice"
                         >
-                          {(projects || []).filter(p => p.name !== "All Projects").map(p => (
-                            <option key={p.name} value={p.name}>{p.name}</option>
-                          ))}
-                          {!projects?.some(p => p.name === parsedTask.project) && (
-                            <option value={parsedTask.project}>{parsedTask.project}</option>
-                          )}
-                        </select>
-                      </div>
-
-                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Priority</span>
-                        <select
-                          value={parsedTask.priority}
-                          onChange={(e) => setParsedTask(prev => ({ ...prev, priority: e.target.value }))}
-                          className="w-full bg-transparent font-bold text-xs text-slate-800 dark:text-slate-200 outline-none mt-0.5 cursor-pointer"
-                        >
-                          <option value="urgent">🔴 Urgent</option>
-                          <option value="high">🟠 High</option>
-                          <option value="medium">🔵 Medium</option>
-                          <option value="low">⚪ Low</option>
-                        </select>
-                      </div>
-
-                      <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Due Date</span>
-                        <input
-                          type="date"
-                          value={parsedTask.dueDate || ""}
-                          onChange={(e) => setParsedTask(prev => ({ ...prev, dueDate: e.target.value }))}
-                          className="w-full bg-transparent font-semibold text-xs text-slate-800 dark:text-slate-200 outline-none mt-0.5 cursor-pointer"
-                        />
-                      </div>
-                    </div>
-
-                    {parsedTask.tags && parsedTask.tags.length > 0 && (
-                      <div className="flex items-center space-x-1.5 flex-wrap pt-1">
-                        <span className="text-[10px] font-bold uppercase text-slate-400">Tags:</span>
-                        {parsedTask.tags.map((t, idx) => (
-                          <span key={idx} className="text-[10px] font-semibold bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 px-2 py-0.5 rounded-md">
-                            #{t}
-                          </span>
-                        ))}
+                          <Icon name="volume2" className="w-3 h-3" />
+                        </button>
                       </div>
                     )}
-                  </div>
-
-                  <div className="flex items-center space-x-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={resetForAnother}
-                      className="flex-1 py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition-all flex items-center justify-center space-x-1.5"
-                    >
-                      <Icon name="refreshCw" className="w-3.5 h-3.5" />
-                      <span>Speak Another</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmSave}
-                      className="flex-1 py-2.5 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-purple-500/25 transition-all transform active:scale-95 flex items-center justify-center space-x-1.5"
-                    >
-                      <Icon name="check" className="w-4 h-4" />
-                      <span>Create Task Now</span>
-                    </button>
+                    <p className="leading-relaxed text-[13px]">{m.text}</p>
+                    <div className="flex items-center justify-between mt-1.5 space-x-2">
+                      {m.badge && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200/60 dark:border-purple-800">
+                          {m.badge}
+                        </span>
+                      )}
+                      <span className={`text-[10px] ml-auto ${m.role === "user" ? "text-purple-200" : "text-slate-400"}`}>
+                        {m.time}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              ) : (
-                /* STAGE 2: VOICE CAPTURE / INPUT STAGE */
-                <div className="space-y-4">
-                  {/* Central Glowing Mic Orb */}
-                  <div className="flex flex-col items-center justify-center pt-2 pb-1">
-                    <div className="relative">
-                      {isListening && (
-                        <div className="absolute -inset-3 rounded-full bg-purple-500/30 dark:bg-purple-500/20 animate-ping"></div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={toggleListening}
-                        className={`relative w-20 h-20 rounded-full flex items-center justify-center text-white shadow-xl transition-all transform active:scale-95 ${
-                          isListening
-                            ? "bg-gradient-to-tr from-red-500 to-purple-600 shadow-purple-500/40 ring-4 ring-purple-300 dark:ring-purple-800"
-                            : "bg-gradient-to-tr from-purple-600 to-indigo-600 shadow-purple-500/25 hover:scale-105"
-                        }`}
-                      >
-                        <Icon name="mic" className={`w-8 h-8 ${isListening ? "animate-pulse" : ""}`} />
-                      </button>
-                    </div>
+              ))}
 
-                    {/* Audio Wave Visualizer Bars */}
-                    {isListening && (
-                      <div className="flex items-center justify-center space-x-1 h-6 mt-3">
-                        <div className="w-1 bg-purple-500 rounded-full animate-bounce" style={{ height: "14px", animationDelay: "0ms" }}></div>
-                        <div className="w-1 bg-indigo-500 rounded-full animate-bounce" style={{ height: "24px", animationDelay: "120ms" }}></div>
-                        <div className="w-1 bg-violet-400 rounded-full animate-bounce" style={{ height: "18px", animationDelay: "240ms" }}></div>
-                        <div className="w-1 bg-pink-500 rounded-full animate-bounce" style={{ height: "26px", animationDelay: "80ms" }}></div>
-                        <div className="w-1 bg-purple-600 rounded-full animate-bounce" style={{ height: "12px", animationDelay: "180ms" }}></div>
-                      </div>
-                    )}
-
-                    <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mt-2">
-                      {isListening ? "Listening... Speak your task naturally" : "Tap microphone to speak"}
-                    </p>
-                    <p className="text-[11px] text-slate-400 text-center max-w-xs mt-0.5">
-                      Say: <span className="italic">"Deploy Redis cluster tomorrow for Engineering high priority"</span>
-                    </p>
-                  </div>
-
-                  {/* Live Transcription Box */}
-                  <div className="relative">
-                    <label className="text-[11px] font-bold uppercase text-slate-400 block mb-1">
-                      Live Voice Transcript / Input
-                    </label>
-                    <textarea
-                      rows="3"
-                      value={displayText || manualText}
-                      onChange={(e) => {
-                        setManualText(e.target.value);
-                        setTranscript(e.target.value);
-                      }}
-                      placeholder="Your voice will appear here live as you speak, or you can type naturally..."
-                      className="w-full bg-slate-50 dark:bg-slate-800/80 text-sm text-slate-900 dark:text-white p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 outline-none focus:border-purple-500 transition-colors resize-none"
-                    />
-                    {(transcript || manualText) && (
-                      <button
-                        type="button"
-                        onClick={() => { setTranscript(""); setInterimText(""); setManualText(""); }}
-                        className="absolute right-3 bottom-3 text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 bg-white dark:bg-slate-700 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-
-                  {/* AI Processing button */}
-                  <button
-                    type="button"
-                    disabled={isProcessing || (!displayText && !manualText)}
-                    onClick={() => handleProcessAI()}
-                    className="w-full py-3 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-purple-500/25 transition-all transform active:scale-95 disabled:opacity-50 flex items-center justify-center space-x-2"
-                  >
-                    {isProcessing ? (
-                      <>
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                        <span>Gemini AI is categorizing your task...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Icon name="sparkles" className="w-4 h-4" />
-                        <span>Categorize with Gemini AI & Create Task</span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* Quick Examples Pills */}
-                  <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1.5">
-                      Or try one of these voice examples:
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        "Deploy API rate limiter tomorrow for Engineering high priority",
-                        "Design new onboarding walkthrough in Figma by Friday for Design",
-                        "Prepare Q4 investor slides by next Monday for Executive",
-                        "Buy groceries and medicine tonight personal urgent"
-                      ].map((eg, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            setTranscript(eg);
-                            setManualText(eg);
-                            handleProcessAI(eg);
-                          }}
-                          className="text-[11px] text-left px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/40 text-slate-600 dark:text-slate-300 hover:text-purple-700 dark:hover:text-purple-300 border border-slate-200/60 dark:border-slate-700/60 transition-colors"
-                        >
-                          "{eg.slice(0, 36)}..."
-                        </button>
-                      ))}
-                    </div>
+              {/* Live Interim User Speech Bubble */}
+              {interimText && (
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] rounded-2xl rounded-br-sm px-4 py-2.5 text-xs bg-purple-100 dark:bg-purple-950/50 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 italic">
+                    🎙️ {interimText}...
                   </div>
                 </div>
               )}
 
+              {/* Thinking Indicator */}
+              {status === "thinking" && (
+                <div className="flex justify-start">
+                  <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-slate-500 flex items-center space-x-2">
+                    <div className="w-3.5 h-3.5 border-2 border-purple-600 border-t-transparent rounded-full animate-spin"></div>
+                    <span>Processing your instruction...</span>
+                  </div>
+                </div>
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Quick Voice Suggestion Chips */}
+            <div className="px-5 py-2 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#111827] flex items-center space-x-1.5 overflow-x-auto flex-shrink-0">
+              {[
+                "What tasks are due today?",
+                "What's urgent?",
+                "Deploy Redis tomorrow Engineering high",
+                ...(tasks.find(t => t.status !== "completed") ? [`Mark ${tasks.find(t => t.status !== "completed").title.split(" ").slice(0, 3).join(" ")} as completed`] : [])
+              ].map((chip, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => handleInstruction(chip)}
+                  className="text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/40 text-slate-600 dark:text-slate-300 hover:text-purple-700 dark:hover:text-purple-300 border border-slate-200/70 dark:border-slate-700 transition-colors"
+                >
+                  &ldquo;{chip}&rdquo;
+                </button>
+              ))}
+            </div>
+
+            {/* Bottom Controls: Mic Orb + Hands-Free Toggle + Text Fallback */}
+            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#111827] space-y-3 flex-shrink-0">
+              <div className="flex items-center space-x-3">
+                {/* Interactive Mic Button */}
+                <div className="relative flex-shrink-0">
+                  {status === "listening" && (
+                    <div className="absolute -inset-1.5 rounded-full bg-purple-500/30 animate-ping"></div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleMicToggle}
+                    className={`relative w-12 h-12 rounded-full flex items-center justify-center text-white shadow-lg transition-all active:scale-95 ${
+                      status === "listening"
+                        ? "bg-gradient-to-tr from-red-500 to-purple-600 ring-4 ring-purple-200 dark:ring-purple-900"
+                        : "bg-gradient-to-tr from-purple-600 to-indigo-600 hover:scale-105"
+                    }`}
+                    title={status === "listening" ? "Tap to send now" : "Tap to speak"}
+                  >
+                    <Icon name="mic" className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* Type or Edit Instruction Input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (inputText.trim()) handleInstruction(inputText);
+                  }}
+                  className="flex-1 flex items-center space-x-2"
+                >
+                  <input
+                    type="text"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder={status === "listening" ? "Listening... or type instruction" : "Type an instruction to your assistant..."}
+                    className="flex-1 bg-slate-100 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 outline-none focus:border-purple-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!inputText.trim() || status === "thinking"}
+                    className="px-3.5 py-2.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded-xl shadow disabled:opacity-40 transition-all"
+                  >
+                    Send
+                  </button>
+                </form>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
+                <label className="flex items-center space-x-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={handsFree}
+                    onChange={(e) => setHandsFree(e.target.checked)}
+                    className="rounded text-purple-600 focus:ring-purple-500"
+                  />
+                  <span>Hands-free continuous conversation</span>
+                </label>
+                <span>{geminiApiKey ? "✨ Gemini Flash Active" : "⚡ Built-in Assistant"}</span>
+              </div>
             </div>
           </div>
         </div>

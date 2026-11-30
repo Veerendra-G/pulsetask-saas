@@ -14,7 +14,8 @@ from database import get_db_connection, init_db
 from models import (
     TaskCreate, TaskUpdate, TaskResponse,
     UserRegister, UserLogin, ForgotPasswordRequest, ResetPasswordRequest, GoogleAuthRequest, SocialAuthRequest, UserResponse, AuthResponse,
-    AIParseTaskRequest, AIParseTaskResponse
+    AIParseTaskRequest, AIParseTaskResponse,
+    AssistantMessage, AIAssistantRequest, AIAssistantResponse
 )
 from auth import (
     hash_password, verify_password, create_access_token,
@@ -759,6 +760,218 @@ def ai_parse_task(payload: AIParseTaskRequest):
         )
 
     return AIParseTaskResponse(**result)
+
+def find_best_matching_task(query: str, tasks: List[dict]) -> Optional[dict]:
+    if not tasks:
+        return None
+    q_words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in {"mark", "complete", "completed", "finish", "finished", "done", "delete", "remove", "cancel", "task", "the", "my", "as", "with", "please", "that", "this", "for", "from"}]
+    if not q_words:
+        return None
+    best_task = None
+    best_score = 0
+    for t in tasks:
+        title_l = (t.get("title") or "").lower()
+        score = sum(1 for w in q_words if w in title_l or (len(w) >= 4 and w[:4] in title_l))
+        if score > best_score:
+            best_score = score
+            best_task = t
+    return best_task if best_score > 0 else None
+
+def heuristic_assistant(text: str, current_date_str: Optional[str], existing_projects: List[str], tasks: List[dict]) -> dict:
+    from datetime import datetime
+    today_str = current_date_str or datetime.now().strftime("%Y-%m-%d")
+    lower = text.strip().lower()
+
+    # 1. Greetings / conversational
+    if re.match(r"^(?:hi|hello|hey|good morning|good afternoon|good evening|how are you|who are you|what can you do)\b", lower):
+        open_count = sum(1 for t in tasks if t.get("status") != "completed")
+        return {
+            "reply": f"Hi! I'm your PulseTask personal assistant. You currently have {open_count} open tasks. You can ask me to add a task, check what's due today, or mark a task as done.",
+            "action": "chat",
+            "source": "heuristic"
+        }
+
+    if re.match(r"^(?:thanks|thank you|bye|goodbye|stop|nothing else|that's all)\b", lower):
+        return {
+            "reply": "You're welcome! Let me know whenever you need help managing your tasks.",
+            "action": "chat",
+            "source": "heuristic"
+        }
+
+    # 2. Complete task
+    if re.search(r"\b(?:mark|complete|completed|finish|finished|done with)\b", lower) and not re.search(r"\b(?:add|create|new|remind)\b", lower):
+        open_tasks = [t for t in tasks if t.get("status") != "completed"]
+        match = find_best_matching_task(lower, open_tasks or tasks)
+        if match:
+            return {
+                "reply": f"Done! I've marked '{match.get('title')}' as completed.",
+                "action": "complete_task",
+                "targetTaskId": match.get("id"),
+                "updates": {"status": "completed"},
+                "source": "heuristic"
+            }
+        return {
+            "reply": "I couldn't find an open task matching that name. Could you say the task title again?",
+            "action": "chat",
+            "source": "heuristic"
+        }
+
+    # 3. Delete task
+    if re.search(r"\b(?:delete|remove|trash|cancel)\b", lower) and not re.search(r"\b(?:add|create|new)\b", lower):
+        match = find_best_matching_task(lower, tasks)
+        if match:
+            return {
+                "reply": f"Got it. I've deleted '{match.get('title')}' from your workspace.",
+                "action": "delete_task",
+                "targetTaskId": match.get("id"),
+                "source": "heuristic"
+            }
+        return {
+            "reply": "I couldn't find a task matching that name to delete.",
+            "action": "chat",
+            "source": "heuristic"
+        }
+
+    # 4. List / Query / Summarize tasks (only if not explicitly adding/creating a task)
+    is_explicit_create = bool(re.search(r"^\s*(?:please\s+)?(?:add|create|remind\s+me|schedule|new\s+task|make\s+a\s+task)\b", lower))
+    if not is_explicit_create and re.search(r"\b(?:what(?:'s|\s+is|\s+are)?\s+(?:my\s+)?(?:tasks?|schedule|urgent|due)|what\s+tasks|what\s+do\s+i\s+have|list|show|read|check|how\s+many|any\s+tasks|my\s+schedule|summarize|summary|prioritize)\b", lower):
+        open_tasks = [t for t in tasks if t.get("status") != "completed"]
+        if "today" in lower:
+            filtered = [t for t in open_tasks if t.get("dueDate") == today_str]
+            label = "due today"
+        elif "urgent" in lower or "high" in lower:
+            filtered = [t for t in open_tasks if t.get("priority") in ("urgent", "high")]
+            label = "high priority or urgent"
+        else:
+            proj_match = next((p for p in existing_projects if p != "All Projects" and p.lower() in lower), None)
+            if proj_match:
+                filtered = [t for t in open_tasks if (t.get("project") or "").lower() == proj_match.lower()]
+                label = f"in {proj_match}"
+            else:
+                filtered = open_tasks
+                label = "open"
+
+        if not filtered:
+            return {
+                "reply": f"You have no {label} tasks right now. Would you like me to add one?",
+                "action": "list_tasks",
+                "source": "heuristic"
+            }
+        top_titles = ", ".join(t.get("title", "Untitled") for t in filtered[:3])
+        more = f" plus {len(filtered) - 3} more" if len(filtered) > 3 else ""
+        return {
+            "reply": f"You have {len(filtered)} {label} tasks: {top_titles}{more}. Would you like to add or complete any of these?",
+            "action": "list_tasks",
+            "source": "heuristic"
+        }
+
+    # 5. Default: Create task
+    parsed = heuristic_parse_task(text, current_date_str=today_str, existing_projects=existing_projects)
+    return {
+        "reply": f"Added '{parsed['title']}' to {parsed['project']} with {parsed['priority']} priority, due {parsed['dueDate']}. Anything else?",
+        "action": "create_task",
+        "taskData": parsed,
+        "source": "heuristic"
+    }
+
+def call_gemini_assistant(text: str, api_key: str, current_date_str: Optional[str], existing_projects: List[str], tasks: List[dict], history: List[AssistantMessage]) -> Optional[dict]:
+    import urllib.request
+    from datetime import datetime
+
+    current_date = current_date_str or datetime.now().strftime("%Y-%m-%d")
+    projects_str = ", ".join([p for p in existing_projects if p and p != "All Projects"] or ["Engineering", "Design", "Marketing", "Security", "Executive", "Personal"])
+    compact_tasks = [
+        {
+            "id": t.get("id"),
+            "title": t.get("title"),
+            "status": t.get("status"),
+            "priority": t.get("priority"),
+            "project": t.get("project"),
+            "dueDate": t.get("dueDate")
+        }
+        for t in (tasks or [])[:25]
+    ]
+    history_lines = "\n".join(f"{m.role.upper()}: {m.text}" for m in (history or [])[-6:])
+
+    prompt = f"""You are PulseTask AI, a warm, concise, helpful two-way voice personal assistant.
+Current date: {current_date}
+Available project categories: [{projects_str}]
+Current workspace tasks JSON: {json.dumps(compact_tasks)}
+
+Recent conversation:
+{history_lines}
+
+User just said: "{text}"
+
+Decide the user's intent and respond ONLY with a valid JSON object matching this schema:
+{{
+  "reply": "Short, natural spoken response (1-2 sentences, friendly personal assistant tone, no markdown/asterisks)",
+  "action": "create_task" | "complete_task" | "delete_task" | "update_task" | "list_tasks" | "chat",
+  "taskData": {{
+    "title": "Clean imperative title (only when action is create_task)",
+    "description": "Context or empty string",
+    "project": "Best matching category",
+    "priority": "urgent" | "high" | "medium" | "low",
+    "dueDate": "YYYY-MM-DD",
+    "tags": ["tag1", "tag2"]
+  }},
+  "targetTaskId": "Exact task id from Current workspace tasks JSON when completing, deleting, or updating a task (else null)",
+  "updates": {{ "status": "completed", "priority": "urgent" }}
+}}
+"""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            candidates = data.get("candidates", [])
+            if candidates:
+                raw_json = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                result = json.loads(raw_json)
+                result["source"] = "gemini"
+                return result
+    except Exception as e:
+        print(f"Gemini assistant API notice: {e}")
+        return None
+
+@router.post("/ai/assistant", response_model=AIAssistantResponse, tags=["AI"])
+def ai_assistant(payload: AIAssistantRequest):
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Spoken instruction text is required.")
+
+    api_key = payload.apiKey or os.environ.get("GEMINI_API_KEY")
+    projects = payload.existingProjects or []
+    tasks = payload.tasks or []
+
+    result = None
+    if api_key:
+        result = call_gemini_assistant(
+            text=text,
+            api_key=api_key,
+            current_date_str=payload.currentDate,
+            existing_projects=projects,
+            tasks=tasks,
+            history=payload.history or []
+        )
+
+    if not result:
+        result = heuristic_assistant(
+            text=text,
+            current_date_str=payload.currentDate,
+            existing_projects=projects,
+            tasks=tasks
+        )
+
+    return AIAssistantResponse(**result)
 
 # Mount the router on both /api and root so /api/tasks and /tasks both work
 app.include_router(router, prefix="/api")
