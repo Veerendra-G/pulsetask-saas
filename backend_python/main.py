@@ -3,11 +3,12 @@ import re
 import json
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 from fastapi import FastAPI, APIRouter, HTTPException, status, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.openapi.docs import get_swagger_ui_html, get_redoc_html
+from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
 
 from database import get_db_connection, init_db
@@ -53,11 +54,35 @@ app = FastAPI(
 # Enable CORS for React frontend (Vercel, localhost, mobile)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[
+        "https://pulsetask-saas-1zgj-seven.vercel.app",
+        "http://localhost:3000",
+        "http://localhost:8000",
+        "http://localhost:5173",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:8000",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+def get_db():
+    conn = get_db_connection()
+    try:
+        yield conn
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 @app.on_event("startup")
 def on_startup():
@@ -84,12 +109,28 @@ router = APIRouter()
 
 @router.get("/health", tags=["System"])
 def health_check():
+    db_state = "Neon PostgreSQL connected"
+    overall_status = "ok"
+    conn = None
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1;")
+    except Exception:
+        overall_status = "degraded"
+        db_state = "Neon PostgreSQL unavailable"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     return {
-        "status": "ok",
+        "status": overall_status,
         "service": "PulseTask FastAPI Backend",
         "version": "2.0.0",
         "runtime": "Python 3.12",
-        "database": "Neon PostgreSQL",
+        "database": db_state,
         "auth": "JWT + bcrypt enabled"
     }
 
@@ -98,23 +139,20 @@ def health_check():
 # ==========================================
 
 @router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED, tags=["Authentication"])
-def register(user_data: UserRegister):
+def register(user_data: UserRegister, conn: Any = Depends(get_db)):
     email = validate_email_format(user_data.email)
-    if len(user_data.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+    if not user_data.password.strip() or len(user_data.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 non-whitespace characters.")
 
     user_id = f"user-{int(time.time() * 1000)}"
     hashed = hash_password(user_data.password)
     name = (user_data.name or email.split("@")[0]).strip()
 
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            # Check if email already exists
             cur.execute("SELECT id FROM users WHERE email = %s;", (email,))
             if cur.fetchone():
-                conn.close()
-                raise HTTPException(status_code=400, detail="This email is already registered. Please sign in.")
+                raise HTTPException(status_code=409, detail="This email is already registered. Please sign in.")
 
             cur.execute("""
                 INSERT INTO users (id, email, password_hash, name)
@@ -122,8 +160,9 @@ def register(user_data: UserRegister):
                 RETURNING id, email, name, created_at;
             """, (user_id, email, hashed, name))
             user_row = cur.fetchone()
+            if not user_row:
+                raise HTTPException(status_code=409, detail="This email is already registered. Please sign in.")
             conn.commit()
-            conn.close()
 
             token = create_access_token(user_id=user_row["id"], email=user_row["email"], name=user_row["name"])
             return {
@@ -138,18 +177,20 @@ def register(user_data: UserRegister):
             }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Registration failed: {str(e)}")
+    except pg_errors.UniqueViolation:
+        conn.rollback()
+        raise HTTPException(status_code=409, detail="This email is already registered. Please sign in.")
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Registration failed due to an internal error.")
 
 @router.post("/auth/login", response_model=AuthResponse, tags=["Authentication"])
-def login(creds: UserLogin):
+def login(creds: UserLogin, conn: Any = Depends(get_db)):
     email = validate_email_format(creds.email)
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM users WHERE email = %s;", (email,))
             user_row = cur.fetchone()
-            conn.close()
 
             if not user_row or not verify_password(creds.password, user_row["password_hash"]):
                 raise HTTPException(status_code=401, detail="Invalid email or password.")
@@ -167,58 +208,55 @@ def login(creds: UserLogin):
             }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Login failed due to an internal error.")
 
 @router.post("/auth/forgot-password", tags=["Authentication"])
-def forgot_password(payload: ForgotPasswordRequest):
+def forgot_password(payload: ForgotPasswordRequest, conn: Any = Depends(get_db)):
     email = validate_email_format(payload.email)
-    
-    # Check if user exists in database
-    user_row = None
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id, email, name FROM users WHERE email = %s;", (email,))
-            user_row = cur.fetchone()
-        conn.close()
-    except Exception as e:
-        print(f"Warning during forgot password verification: {e}")
-
-    if not user_row:
-        raise HTTPException(status_code=404, detail="No registered account found with this email.")
+            _ = cur.fetchone()
+    except Exception:
+        pass
 
     return {
         "success": True,
         "email": email,
-        "message": f"Account verified for {email}. Please set your new password below."
+        "message": "If an account exists for that email, password reset instructions have been sent."
     }
 
 @router.post("/auth/reset-password", tags=["Authentication"])
-def reset_password(payload: ResetPasswordRequest):
+def reset_password(payload: ResetPasswordRequest, conn: Any = Depends(get_db)):
+    from auth import decode_access_token
     email = validate_email_format(payload.email)
+    if not payload.token:
+        raise HTTPException(status_code=400, detail="A valid password reset token is required.")
+    token_data = decode_access_token(payload.token)
+    if not token_data or (token_data.get("email") or "").lower() != email:
+        raise HTTPException(status_code=401, detail="Invalid or expired password reset token.")
+
     new_pwd = payload.new_password
-    if not new_pwd or len(new_pwd) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
-    
+    if not new_pwd.strip() or len(new_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 non-whitespace characters.")
+
     new_hash = hash_password(new_pwd)
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id FROM users WHERE email = %s;", (email,))
             user = cur.fetchone()
             if not user:
-                conn.close()
                 raise HTTPException(status_code=404, detail="No account found with this email address.")
-            
+
             cur.execute("UPDATE users SET password_hash = %s WHERE email = %s;", (new_hash, email))
             conn.commit()
-        conn.close()
         return {"success": True, "message": "Password updated successfully! You can now sign in with your new password."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to reset password: {str(e)}")
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Failed to reset password.")
 
 @router.post("/auth/social", response_model=AuthResponse, tags=["Authentication"])
 def social_auth(payload: SocialAuthRequest):
@@ -395,9 +433,8 @@ def get_current_user_profile(current_user: dict = Depends(get_current_user_requi
 # ==========================================
 
 @router.get("/tasks", response_model=List[TaskResponse], tags=["Tasks"])
-def get_tasks(current_user: Optional[dict] = Depends(get_current_user_optional)):
+def get_tasks(current_user: Optional[dict] = Depends(get_current_user_optional), conn: Any = Depends(get_db)):
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if current_user:
                 # Logged in: Return ONLY this user's private tasks (strictly isolated)
@@ -425,18 +462,25 @@ def get_tasks(current_user: Optional[dict] = Depends(get_current_user_optional))
                     "userId": row.get("user_id"),
                     "createdAt": row.get("created_at")
                 })
-            conn.close()
             return tasks
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch tasks: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to fetch tasks.")
+
+TASK_ID_REGEX = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 @router.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED, tags=["Tasks"])
-def create_task(task: TaskCreate, current_user: Optional[dict] = Depends(get_current_user_optional)):
+def create_task(task: TaskCreate, current_user: Optional[dict] = Depends(get_current_user_optional), conn: Any = Depends(get_db)):
+    clean_title = (task.title or "").strip()
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="Task title cannot be empty.")
+
+    if task.id is not None and not TASK_ID_REGEX.match(task.id):
+        raise HTTPException(status_code=400, detail="Invalid task ID format.")
+
     task_id = task.id or f"task-{int(time.time() * 1000)}"
     user_id = current_user["id"] if current_user else None
 
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
                 INSERT INTO tasks (id, title, description, status, priority, project, due_date, tags, user_id)
@@ -444,7 +488,7 @@ def create_task(task: TaskCreate, current_user: Optional[dict] = Depends(get_cur
                 RETURNING *;
             """, (
                 task_id,
-                task.title,
+                clean_title,
                 task.description or "",
                 task.status or "todo",
                 task.priority or "medium",
@@ -455,7 +499,6 @@ def create_task(task: TaskCreate, current_user: Optional[dict] = Depends(get_cur
             ))
             row = cur.fetchone()
             conn.commit()
-            conn.close()
             return {
                 "id": row["id"],
                 "title": row["title"],
@@ -468,21 +511,34 @@ def create_task(task: TaskCreate, current_user: Optional[dict] = Depends(get_cur
                 "userId": row.get("user_id"),
                 "createdAt": row["created_at"]
             }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to create task: {str(e)}")
+    except pg_errors.UniqueViolation:
+        conn.rollback()
+        raise HTTPException(status_code=409, detail="A task with this ID already exists.")
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Failed to create task.")
 
 @router.put("/tasks/{task_id}", response_model=TaskResponse, tags=["Tasks"])
-def update_task(task_id: str, task: TaskUpdate, current_user: Optional[dict] = Depends(get_current_user_optional)):
+def update_task(task_id: str, task: TaskUpdate, current_user: Optional[dict] = Depends(get_current_user_optional), conn: Any = Depends(get_db)):
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM tasks WHERE id = %s;", (task_id,))
             existing = cur.fetchone()
             if not existing:
-                conn.close()
                 raise HTTPException(status_code=404, detail="Task not found")
 
-            title = task.title if task.title is not None else existing["title"]
+            owner_id = existing.get("user_id")
+            if owner_id is not None:
+                if not current_user:
+                    raise HTTPException(status_code=401, detail="Authentication required to modify this task.")
+                if owner_id != current_user["id"]:
+                    raise HTTPException(status_code=403, detail="Not authorized to modify this task.")
+
+            title = task.title.strip() if task.title is not None else existing["title"]
+            if not title:
+                raise HTTPException(status_code=400, detail="Task title cannot be empty.")
             description = task.description if task.description is not None else existing["description"]
             status_val = task.status if task.status is not None else existing["status"]
             priority = task.priority if task.priority is not None else existing["priority"]
@@ -498,7 +554,6 @@ def update_task(task_id: str, task: TaskUpdate, current_user: Optional[dict] = D
             """, (title, description, status_val, priority, project, due_date, tags, task_id))
             row = cur.fetchone()
             conn.commit()
-            conn.close()
             return {
                 "id": row["id"],
                 "title": row["title"],
@@ -513,31 +568,41 @@ def update_task(task_id: str, task: TaskUpdate, current_user: Optional[dict] = D
             }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to update task: {str(e)}")
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Failed to update task.")
 
 @router.delete("/tasks/{task_id}", tags=["Tasks"])
-def delete_task(task_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+def delete_task(task_id: str, current_user: Optional[dict] = Depends(get_current_user_optional), conn: Any = Depends(get_db)):
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, user_id FROM tasks WHERE id = %s;", (task_id,))
+            existing = cur.fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="Task not found")
+
+            owner_id = existing.get("user_id")
+            if owner_id is not None:
+                if not current_user:
+                    raise HTTPException(status_code=401, detail="Authentication required to delete this task.")
+                if owner_id != current_user["id"]:
+                    raise HTTPException(status_code=403, detail="Not authorized to delete this task.")
+
             cur.execute("DELETE FROM tasks WHERE id = %s RETURNING id;", (task_id,))
             deleted = cur.fetchone()
             if not deleted:
-                conn.close()
                 raise HTTPException(status_code=404, detail="Task not found")
             conn.commit()
-            conn.close()
             return {"success": True, "message": f"Task {task_id} deleted"}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to delete task: {str(e)}")
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Failed to delete task.")
 
 @router.delete("/tasks-clear/completed", tags=["Tasks"])
-def clear_completed_tasks(current_user: Optional[dict] = Depends(get_current_user_optional)):
+def clear_completed_tasks(current_user: Optional[dict] = Depends(get_current_user_optional), conn: Any = Depends(get_db)):
     try:
-        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if current_user:
                 cur.execute("DELETE FROM tasks WHERE status = 'completed' AND user_id = %s;", (current_user["id"],))
@@ -545,10 +610,10 @@ def clear_completed_tasks(current_user: Optional[dict] = Depends(get_current_use
                 cur.execute("DELETE FROM tasks WHERE status = 'completed' AND user_id IS NULL;")
             count = cur.rowcount
             conn.commit()
-            conn.close()
             return {"success": True, "deletedCount": count}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to clear completed tasks: {str(e)}")
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Failed to clear completed tasks.")
 
 # --- AI Task Parser & Categorization (Gemini & Smart Heuristic) ---
 def heuristic_parse_task(text: str, current_date_str: Optional[str] = None, existing_projects: Optional[List[str]] = None) -> dict:
@@ -627,7 +692,10 @@ def heuristic_parse_task(text: str, current_date_str: Optional[str] = None, exis
         }
         scores = {}
         for cat, keywords in category_keywords.items():
-            scores[cat] = sum(1 for kw in keywords if re.search(rf"\b{kw}", lower_text))
+            score = sum(1 for kw in keywords if re.search(rf"\b{kw}", lower_text))
+            if re.search(rf"\b{re.escape(cat.lower())}\b", lower_text):
+                score += 2
+            scores[cat] = score
 
         best_cat = max(scores, key=scores.get)
         if scores[best_cat] > 0:
@@ -648,11 +716,10 @@ def heuristic_parse_task(text: str, current_date_str: Optional[str] = None, exis
         title = re.sub(lp, "", title, flags=re.IGNORECASE).strip()
 
     trailing_patterns = [
-        r"(?:\s+(?:by|due|on)?\s*(?:tomorrow|today|tonight|next\s+[a-z]+|this\s+[a-z]+|in\s+\d+\s+days?))",
-        r"(?:\s+(?:for|in|under)?\s*(?:project|category)?\s*(?:engineering|design|marketing|security|executive|personal))",
+        r"(?:\s+(?:by|due|on)?\s*(?:tomorrow|today|tonight|next\s+week|(?:next|this)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|in\s+\d+\s+days?))",
+        r"(?:\s+(?:for|in|under)\s+(?:project|category\s+)?(?:engineering|design|marketing|security|executive|personal)\b|\s+(?:project|category)\s+(?:engineering|design|marketing|security|executive|personal)\b)",
         r"(?:\s+(?:with\s+)?(?:urgent|high|medium|low)\s+priority)",
-        r"(?:\s+(?:priority\s+(?:urgent|high|medium|low)|asap|urgent|p0|p1|p2))",
-        r"(?:\s+(?:project|category)\b)"
+        r"(?:\s+(?:priority\s+(?:urgent|high|medium|low)|asap|p0|p1|p2))"
     ]
     for tp in trailing_patterns:
         title = re.sub(tp, "", title, flags=re.IGNORECASE).strip()
@@ -708,7 +775,7 @@ JSON schema required:
 }}
 """
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -720,7 +787,7 @@ JSON schema required:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key}
     )
 
     try:
@@ -730,19 +797,23 @@ JSON schema required:
             if candidates:
                 raw_json = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                 result = json.loads(raw_json)
-                result["source"] = "gemini"
-                return result
+                if isinstance(result, dict):
+                    result["source"] = "gemini"
+                    if result.get("tags") is None:
+                        result["tags"] = []
+                    return AIParseTaskResponse(**result).model_dump()
     except Exception as e:
-        print(f"Gemini API call notice: {e}")
+        print(f"Gemini API call notice: {type(e).__name__}")
         return None
 
 @router.post("/ai/parse-task", response_model=AIParseTaskResponse, tags=["AI"])
-def ai_parse_task(payload: AIParseTaskRequest):
+def ai_parse_task(payload: AIParseTaskRequest, current_user: Optional[dict] = Depends(get_current_user_optional)):
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Voice transcript or task text is required.")
 
-    api_key = payload.apiKey or os.environ.get("GEMINI_API_KEY")
+    server_key = os.environ.get("GEMINI_API_KEY") if current_user else None
+    api_key = payload.apiKey or server_key
     result = None
     if api_key:
         result = call_gemini_parse_task(
@@ -919,7 +990,7 @@ Decide the user's intent and respond ONLY with a valid JSON object matching this
   "updates": {{ "status": "completed", "priority": "urgent" }}
 }}
 """
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
@@ -927,7 +998,7 @@ Decide the user's intent and respond ONLY with a valid JSON object matching this
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key}
     )
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
@@ -936,19 +1007,24 @@ Decide the user's intent and respond ONLY with a valid JSON object matching this
             if candidates:
                 raw_json = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                 result = json.loads(raw_json)
-                result["source"] = "gemini"
-                return result
+                if isinstance(result, dict):
+                    result["source"] = "gemini"
+                    if isinstance(result.get("updates"), dict):
+                        allowed = {"title", "description", "status", "priority", "project", "dueDate", "tags"}
+                        result["updates"] = {k: v for k, v in result["updates"].items() if k in allowed}
+                    return AIAssistantResponse(**result).model_dump()
     except Exception as e:
-        print(f"Gemini assistant API notice: {e}")
+        print(f"Gemini assistant API notice: {type(e).__name__}")
         return None
 
 @router.post("/ai/assistant", response_model=AIAssistantResponse, tags=["AI"])
-def ai_assistant(payload: AIAssistantRequest):
+def ai_assistant(payload: AIAssistantRequest, current_user: Optional[dict] = Depends(get_current_user_optional)):
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Spoken instruction text is required.")
 
-    api_key = payload.apiKey or os.environ.get("GEMINI_API_KEY")
+    server_key = os.environ.get("GEMINI_API_KEY") if current_user else None
+    api_key = payload.apiKey or server_key
     projects = payload.existingProjects or []
     tasks = payload.tasks or []
 

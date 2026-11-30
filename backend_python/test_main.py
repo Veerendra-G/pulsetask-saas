@@ -211,38 +211,64 @@ class MainApiTests(unittest.TestCase):
 
     def test_asgi_openapi_and_cors_config(self):
         # Verify OpenAPI schema builds cleanly without route or model errors
-        async def fetch_openapi():
-            scope = {
-                "type": "http",
-                "asgi": {"version": "3.0"},
-                "http_version": "1.1",
-                "method": "GET",
-                "scheme": "http",
-                "path": "/api/openapi.json",
-                "raw_path": b"/api/openapi.json",
-                "query_string": b"",
-                "headers": [],
-                "client": ("127.0.0.1", 12345),
-                "server": ("testserver", 80),
-            }
-            messages = []
-
-            async def receive():
-                return {"type": "http.request", "body": b"", "more_body": False}
-
-            async def send(message):
-                messages.append(message)
-
-            await main.app(scope, receive, send)
-            return messages
-
-        messages = asyncio.run(fetch_openapi())
-        self.assertEqual(messages[0]["status"], 200)
-        body = json.loads(b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body"))
+        body = main.app.openapi()
         self.assertIn("/api/tasks", body["paths"])
+        self.assertIn("/api/ai/assistant", body["paths"])
 
         cors_mw = [m for m in main.app.user_middleware if m.cls is main.CORSMiddleware][0]
         self.assertFalse(cors_mw.kwargs["allow_credentials"])
+
+    def test_heuristic_parse_task_preserves_meaningful_words(self):
+        res1 = main.heuristic_parse_task("Fix security bug tomorrow", current_date_str="2026-11-30")
+        self.assertEqual(res1["title"], "Fix security bug")
+        self.assertEqual(res1["project"], "Security")
+        self.assertEqual(res1["dueDate"], "2026-12-01")
+
+        res2 = main.heuristic_parse_task("Review next release for Engineering high priority", current_date_str="2026-11-30")
+        self.assertEqual(res2["title"], "Review next release")
+        self.assertEqual(res2["project"], "Engineering")
+        self.assertEqual(res2["priority"], "high")
+
+    def test_heuristic_assistant_intents(self):
+        tasks = [
+            {"id": "t1", "title": "Buy groceries and medicine", "status": "todo", "priority": "high", "project": "Personal", "dueDate": "2026-11-30"},
+            {"id": "t2", "title": "Deploy Redis cache", "status": "todo", "priority": "urgent", "project": "Engineering", "dueDate": "2026-11-30"},
+        ]
+        q_res = main.heuristic_assistant("What tasks are due today?", "2026-11-30", ["Engineering", "Personal"], tasks)
+        self.assertEqual(q_res["action"], "list_tasks")
+        self.assertIn("2 due today", q_res["reply"])
+
+        c_res = main.heuristic_assistant("Mark grocery task as completed", "2026-11-30", ["Engineering", "Personal"], tasks)
+        self.assertEqual(c_res["action"], "complete_task")
+        self.assertEqual(c_res["targetTaskId"], "t1")
+
+        d_res = main.heuristic_assistant("Delete Redis cache task", "2026-11-30", ["Engineering", "Personal"], tasks)
+        self.assertEqual(d_res["action"], "delete_task")
+        self.assertEqual(d_res["targetTaskId"], "t2")
+
+    def test_ai_assistant_falls_back_on_malformed_gemini_response(self):
+        class FakeResp:
+            def __init__(self, body):
+                self.body = body
+            def read(self):
+                return self.body.encode("utf-8")
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        malformed_gemini = json.dumps({"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
+        with patch("urllib.request.urlopen", return_value=FakeResp(malformed_gemini)):
+            payload = main.AIAssistantRequest(
+                text="What tasks are due today?",
+                currentDate="2026-11-30",
+                existingProjects=["Engineering"],
+                tasks=[{"id": "t1", "title": "Deploy Redis", "status": "todo", "priority": "high", "project": "Engineering", "dueDate": "2026-11-30"}],
+                apiKey="fake-user-key"
+            )
+            res = main.ai_assistant(payload, current_user=None)
+        self.assertEqual(res.source, "heuristic")
+        self.assertEqual(res.action, "list_tasks")
 
 
 if __name__ == "__main__":

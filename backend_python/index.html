@@ -805,6 +805,28 @@
         setEditingTask(null);
       };
 
+      const handleCreateTaskDirect = async (taskData) => {
+        const newTask = {
+          id: "task-" + Date.now(),
+          ...taskData,
+          createdAt: formatLocalDate(new Date())
+        };
+        setTasks(prev => [newTask, ...prev]);
+        showToast("Task created in Neon DB");
+
+        if (dbStatus === "connected") {
+          try {
+            await fetch(`${API_BASE}/tasks`, {
+              method: "POST",
+              headers: getAuthHeaders(),
+              body: JSON.stringify(newTask),
+            });
+          } catch (e) {
+            console.error("DB insert error", e);
+          }
+        }
+      };
+
       const handleAssistantUpdateTask = async (id, updates) => {
         if (!id || !updates) return;
         if (updates.status === "completed" && typeof confetti === "function") {
@@ -1675,12 +1697,13 @@
           <VoiceTaskModal
             isOpen={isVoiceModalOpen}
             onClose={() => setIsVoiceModalOpen(false)}
-            onSaveTask={handleSaveTask}
+            onSaveTask={handleCreateTaskDirect}
             onUpdateTask={handleAssistantUpdateTask}
             onDeleteTask={handleDeleteTask}
             tasks={tasks}
             projects={PROJECTS}
             geminiApiKey={geminiApiKey}
+            getAuthHeaders={getAuthHeaders}
             onOpenSettings={() => setIsAiSettingsOpen(true)}
           />
 
@@ -1846,6 +1869,14 @@
       );
     }
 
+    // --- LOCAL DATE FORMATTER (AVOIDS UTC OFFSET SHIFT) ---
+    function formatLocalDate(d = new Date()) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    }
+
     // --- CLIENT-SIDE HEURISTIC TASK PARSER (INSTANT / OFFLINE NLP) ---
     function clientHeuristicParseTask(text, todayStr, projectsList = []) {
       const today = todayStr ? new Date(todayStr + "T00:00:00") : new Date();
@@ -1886,7 +1917,7 @@
           }
         }
       }
-      const dueDateStr = dueDate.toISOString().split("T")[0];
+      const dueDateStr = formatLocalDate(dueDate);
 
       // Project / Category Detection
       const validProjects = projectsList.length > 0 ? projectsList : ["Engineering", "Design", "Marketing", "Security", "Executive", "Personal"];
@@ -1931,11 +1962,10 @@
       let title = clean
         .replace(/^(?:please\s+)?(?:can\s+you\s+)?(?:add\s+(?:a\s+)?task\s+(?:to\s+)?|create\s+(?:a\s+)?task\s+(?:to\s+)?|schedule\s+(?:a\s+)?task\s+(?:to\s+)?|i\s+need\s+to\s+|remind\s+me\s+to\s+|make\s+a\s+task\s+to\s+|put\s+down\s+)/i, "")
         .replace(/^(?:new\s+task\s*:?\s*|task\s*:?\s*|voice\s+task\s*:?\s*)/i, "")
-        .replace(/(?:\s+(?:by|due|on)?\s*(?:tomorrow|today|tonight|next\s+[a-z]+|this\s+[a-z]+|in\s+\d+\s+days?))/i, "")
-        .replace(/(?:\s+(?:for|in|under)?\s*(?:project|category)?\s*(?:engineering|design|marketing|security|executive|personal))/i, "")
+        .replace(/(?:\s+(?:by|due|on)?\s*(?:tomorrow|today|tonight|next\s+week|(?:next|this)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|in\s+\d+\s+days?))/i, "")
+        .replace(/(?:\s+(?:for|in|under)\s+(?:project|category\s+)?(?:engineering|design|marketing|security|executive|personal)\b|\s+(?:project|category)\s+(?:engineering|design|marketing|security|executive|personal)\b)/i, "")
         .replace(/(?:\s+(?:with\s+)?(?:urgent|high|medium|low)\s+priority)/i, "")
-        .replace(/(?:\s+(?:priority\s+(?:urgent|high|medium|low)|asap|urgent|p0|p1|p2))/i, "")
-        .replace(/(?:\s+(?:project|category)\b)/i, "")
+        .replace(/(?:\s+(?:priority\s+(?:urgent|high|medium|low)|asap|p0|p1|p2))/i, "")
         .trim();
 
       if (!title) title = clean.slice(0, 50);
@@ -1962,7 +1992,7 @@
 
       const findMatch = (query, list) => {
         const stop = new Set(["mark", "complete", "completed", "finish", "finished", "done", "delete", "remove", "cancel", "task", "the", "my", "as", "with", "please", "that", "this", "for", "from"]);
-        const qWords = (lower.match(/[a-z0-9]+/g) || []).filter(w => !stop.has(w));
+        const qWords = ((query || "").toLowerCase().match(/[a-z0-9]+/g) || []).filter(w => !stop.has(w));
         if (!qWords.length) return null;
         let best = null;
         let bestScore = 0;
@@ -2079,7 +2109,7 @@
       return <VoiceAssistantSession {...props} />;
     }
 
-    function VoiceAssistantSession({ onClose, onSaveTask, onUpdateTask, onDeleteTask, tasks = [], projects = [], geminiApiKey, onOpenSettings }) {
+    function VoiceAssistantSession({ onClose, onSaveTask, onUpdateTask, onDeleteTask, tasks = [], projects = [], geminiApiKey, getAuthHeaders, onOpenSettings }) {
       const [status, setStatus] = useState("idle"); // 'idle' | 'listening' | 'thinking' | 'speaking'
       const [interimText, setInterimText] = useState("");
       const [inputText, setInputText] = useState("");
@@ -2106,6 +2136,7 @@
       const handsFreeRef = useRef(handsFree);
       const voiceEnabledRef = useRef(voiceEnabled);
       const isMountedRef = useRef(true);
+      const isProcessingRef = useRef(false);
       const tasksRef = useRef(tasks);
       const messagesRef = useRef(messages);
 
@@ -2197,7 +2228,8 @@
 
       const handleInstruction = async (rawText) => {
         const text = (rawText || "").trim();
-        if (!text || !isMountedRef.current) return;
+        if (!text || !isMountedRef.current || isProcessingRef.current) return;
+        isProcessingRef.current = true;
 
         stopListening();
         stopSpeaking();
@@ -2206,125 +2238,131 @@
         setError(null);
         setStatus("thinking");
 
-        const userMsg = {
-          id: "u-" + Date.now(),
-          role: "user",
-          text,
-          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        };
-        const updatedHistory = [...messagesRef.current, userMsg];
-        setMessages(updatedHistory);
-
-        const projectNames = (projects || []).map(p => p.name).filter(n => n && n !== "All Projects");
-        const todayStr = new Date().toISOString().split("T")[0];
-        const activeKey = geminiApiKey || localStorage.getItem("pulsetask_gemini_api_key") || "";
-
-        let result = null;
-
-        // 1. Try Backend /api/ai/assistant
         try {
-          const res = await fetch(`${API_BASE}/ai/assistant`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              text,
-              currentDate: todayStr,
-              existingProjects: projectNames,
-              tasks: tasksRef.current.slice(0, 25),
-              history: updatedHistory.slice(-6).map(m => ({ role: m.role, text: m.text })),
-              apiKey: activeKey || undefined
-            })
-          });
-          if (res.ok) {
-            result = await res.json();
-          }
-        } catch (e) {
-          console.warn("Backend assistant notice:", e);
-        }
+          const userMsg = {
+            id: "u-" + Date.now(),
+            role: "user",
+            text,
+            time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          };
+          const updatedHistory = [...messagesRef.current, userMsg];
+          setMessages(updatedHistory);
 
-        // 2. Try Direct Gemini Flash if backend didn't respond & client has API key
-        if (!result && activeKey) {
+          const projectNames = (projects || []).map(p => p.name).filter(n => n && n !== "All Projects");
+          const todayStr = formatLocalDate(new Date());
+          const activeKey = geminiApiKey || localStorage.getItem("pulsetask_gemini_api_key") || "";
+
+          let result = null;
+
+          // 1. Try Backend /api/ai/assistant
           try {
-            const compactTasks = tasksRef.current.slice(0, 25).map(t => ({
-              id: t.id, title: t.title, status: t.status, priority: t.priority, project: t.project, dueDate: t.dueDate
-            }));
-            const prompt = [
-              `You are PulseTask AI, a warm, concise two-way voice personal assistant.`,
-              `Current date: ${todayStr}. Projects: [${projectNames.join(", ")}].`,
-              `Tasks: ${JSON.stringify(compactTasks)}.`,
-              `User said: "${text}"`,
-              `Return JSON with keys: reply (1-2 natural spoken sentences), action (create_task|complete_task|delete_task|update_task|list_tasks|chat), taskData (title, description, project, priority, dueDate, tags), targetTaskId, updates.`
-            ].join("\n");
-            const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${activeKey}`, {
+            const headers = getAuthHeaders ? getAuthHeaders() : { "Content-Type": "application/json" };
+            const res = await fetch(`${API_BASE}/ai/assistant`, {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers,
               body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+                text,
+                currentDate: todayStr,
+                existingProjects: projectNames,
+                tasks: tasksRef.current.slice(0, 25),
+                history: updatedHistory.slice(-6).map(m => ({ role: m.role, text: m.text })),
+                apiKey: activeKey || undefined
               })
             });
-            if (gRes.ok) {
-              const gData = await gRes.json();
-              const rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text;
-              if (rawJson) {
-                result = JSON.parse(rawJson);
-                result.source = "gemini";
-              }
+            if (res.ok) {
+              result = await res.json();
             }
-          } catch (gErr) {
-            console.warn("Direct Gemini assistant notice:", gErr);
+          } catch (e) {
+            console.warn("Backend assistant notice:", e);
           }
-        }
 
-        // 3. Offline Heuristic Fallback
-        if (!result) {
-          result = clientHeuristicAssistant(text, todayStr, projectNames, tasksRef.current);
-        }
-
-        // Execute the assistant's action on workspace state & Neon DB
-        let badge = null;
-        if (result.action === "create_task" && result.taskData && result.taskData.title) {
-          onSaveTask({
-            title: result.taskData.title,
-            description: result.taskData.description || "",
-            project: result.taskData.project || "Engineering",
-            priority: result.taskData.priority || "medium",
-            dueDate: result.taskData.dueDate || todayStr,
-            status: "todo",
-            tags: result.taskData.tags || []
-          });
-          if (typeof confetti === "function") {
-            confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
+          // 2. Try Direct Gemini Flash if backend didn't respond & client has API key
+          if (!result && activeKey) {
+            try {
+              const compactTasks = tasksRef.current.slice(0, 25).map(t => ({
+                id: t.id, title: t.title, status: t.status, priority: t.priority, project: t.project, dueDate: t.dueDate
+              }));
+              const prompt = [
+                `You are PulseTask AI, a warm, concise two-way voice personal assistant.`,
+                `Current date: ${todayStr}. Projects: [${projectNames.join(", ")}].`,
+                `Tasks: ${JSON.stringify(compactTasks)}.`,
+                `User said: "${text}"`,
+                `Return JSON with keys: reply (1-2 natural spoken sentences), action (create_task|complete_task|delete_task|update_task|list_tasks|chat), taskData (title, description, project, priority, dueDate, tags), targetTaskId, updates.`
+              ].join("\n");
+              const gRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "x-goog-api-key": activeKey },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                  generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+                })
+              });
+              if (gRes.ok) {
+                const gData = await gRes.json();
+                const rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (rawJson) {
+                  result = JSON.parse(rawJson);
+                  result.source = "gemini";
+                }
+              }
+            } catch (gErr) {
+              console.warn("Direct Gemini assistant notice:", gErr);
+            }
           }
-          badge = `✅ Added to ${result.taskData.project || "Engineering"}`;
-        } else if (result.action === "complete_task" && result.targetTaskId && onUpdateTask) {
-          onUpdateTask(result.targetTaskId, { status: "completed" });
-          badge = "✔️ Marked Completed";
-        } else if (result.action === "update_task" && result.targetTaskId && result.updates && onUpdateTask) {
-          onUpdateTask(result.targetTaskId, result.updates);
-          badge = "✏️ Task Updated";
-        } else if (result.action === "delete_task" && result.targetTaskId && onDeleteTask) {
-          onDeleteTask(result.targetTaskId);
-          badge = "🗑️ Task Deleted";
-        } else if (result.action === "list_tasks") {
-          badge = "📋 Workspace Summary";
+
+          // 3. Offline Heuristic Fallback
+          if (!result) {
+            result = clientHeuristicAssistant(text, todayStr, projectNames, tasksRef.current);
+          }
+
+          // Execute the assistant's action on workspace state & Neon DB
+          let badge = null;
+          const validTarget = result.targetTaskId && tasksRef.current.some(t => t.id === result.targetTaskId);
+          if (result.action === "create_task" && result.taskData && result.taskData.title) {
+            onSaveTask({
+              title: result.taskData.title,
+              description: result.taskData.description || "",
+              project: result.taskData.project || "Engineering",
+              priority: result.taskData.priority || "medium",
+              dueDate: result.taskData.dueDate || todayStr,
+              status: "todo",
+              tags: result.taskData.tags || []
+            });
+            if (typeof confetti === "function") {
+              confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
+            }
+            badge = `✅ Added to ${result.taskData.project || "Engineering"}`;
+          } else if (result.action === "complete_task" && validTarget && onUpdateTask) {
+            onUpdateTask(result.targetTaskId, { status: "completed" });
+            badge = "✔️ Marked Completed";
+          } else if (result.action === "update_task" && validTarget && result.updates && onUpdateTask) {
+            onUpdateTask(result.targetTaskId, result.updates);
+            badge = "✏️ Task Updated";
+          } else if (result.action === "delete_task" && validTarget && onDeleteTask) {
+            onDeleteTask(result.targetTaskId);
+            badge = "🗑️ Task Deleted";
+          } else if (result.action === "list_tasks") {
+            badge = "📋 Workspace Summary";
+          }
+
+          const assistantMsg = {
+            id: "a-" + Date.now(),
+            role: "assistant",
+            text: result.reply,
+            action: result.action,
+            badge,
+            source: result.source,
+            time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          };
+
+          if (!isMountedRef.current) return;
+          setMessages(prev => [...prev, assistantMsg]);
+
+          const shouldContinue = !/^(?:thanks|thank you|bye|goodbye|stop|nothing else|that\x27s all)\b/i.test(text);
+          speakText(result.reply, shouldContinue);
+        } finally {
+          isProcessingRef.current = false;
         }
-
-        const assistantMsg = {
-          id: "a-" + Date.now(),
-          role: "assistant",
-          text: result.reply,
-          action: result.action,
-          badge,
-          source: result.source,
-          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        };
-
-        if (!isMountedRef.current) return;
-        setMessages(prev => [...prev, assistantMsg]);
-
-        const shouldContinue = !/^(?:thanks|thank you|bye|goodbye|stop|nothing else|that\x27s all)\b/i.test(text);
-        speakText(result.reply, shouldContinue);
       };
 
       // Initialize Web Speech Recognition + welcome greeting
@@ -2567,8 +2605,9 @@
                 <button
                   key={idx}
                   type="button"
+                  disabled={status === "thinking"}
                   onClick={() => handleInstruction(chip)}
-                  className="text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/40 text-slate-600 dark:text-slate-300 hover:text-purple-700 dark:hover:text-purple-300 border border-slate-200/70 dark:border-slate-700 transition-colors"
+                  className="text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/40 text-slate-600 dark:text-slate-300 hover:text-purple-700 dark:hover:text-purple-300 border border-slate-200/70 dark:border-slate-700 transition-colors disabled:opacity-40"
                 >
                   &ldquo;{chip}&rdquo;
                 </button>
@@ -2641,8 +2680,12 @@
     }
 
     // --- GEMINI AI SETTINGS MODAL ---
-    function AiSettingsModal({ isOpen, onClose, apiKey, onSaveKey }) {
-      if (!isOpen) return null;
+    function AiSettingsModal(props) {
+      if (!props.isOpen) return null;
+      return <AiSettingsModalContent {...props} />;
+    }
+
+    function AiSettingsModalContent({ onClose, apiKey, onSaveKey }) {
       const [key, setKey] = useState(apiKey || "");
       const [testStatus, setTestStatus] = useState(null); // 'testing' | 'success' | 'error'
       const [testMsg, setTestMsg] = useState("");
@@ -2661,9 +2704,9 @@
         setTestStatus("testing");
         setTestMsg("Testing connection to Google Gemini API...");
         try {
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${key.trim()}`, {
+          const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "x-goog-api-key": key.trim() },
             body: JSON.stringify({
               contents: [{ parts: [{ text: "Say OK" }] }]
             })

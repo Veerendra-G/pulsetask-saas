@@ -1,12 +1,12 @@
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import List, Literal, Optional
 from datetime import datetime
 
 class TaskBase(BaseModel):
     title: str = Field(..., min_length=1, max_length=255, description="Title of the task")
     description: Optional[str] = Field(default="", description="Detailed task description")
-    status: Optional[str] = Field(default="todo", description="Task status (todo, in_progress, review, completed)")
-    priority: Optional[str] = Field(default="medium", description="Task priority (low, medium, high, urgent)")
+    status: Literal["todo", "in_progress", "review", "completed"] = Field(default="todo", description="Task status (todo, in_progress, review, completed)")
+    priority: Literal["low", "medium", "high", "urgent"] = Field(default="medium", description="Task priority (low, medium, high, urgent)")
     project: Optional[str] = Field(default="Engineering", description="Project name")
     dueDate: Optional[str] = Field(default=None, description="Due date (YYYY-MM-DD)")
     tags: Optional[List[str]] = Field(default_factory=list, description="List of task tags")
@@ -18,8 +18,8 @@ class TaskCreate(TaskBase):
 class TaskUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
-    status: Optional[str] = None
-    priority: Optional[str] = None
+    status: Optional[Literal["todo", "in_progress", "review", "completed"]] = None
+    priority: Optional[Literal["low", "medium", "high", "urgent"]] = None
     project: Optional[str] = None
     dueDate: Optional[str] = None
     tags: Optional[List[str]] = None
@@ -34,20 +34,20 @@ class TaskResponse(TaskBase):
 # --- User Authentication Models ---
 class UserRegister(BaseModel):
     email: str = Field(..., min_length=5, max_length=255, description="User email address")
-    password: str = Field(..., min_length=6, max_length=128, description="User password (min 6 chars)")
+    password: str = Field(..., min_length=6, max_length=72, description="User password (min 6, max 72 chars)")
     name: Optional[str] = Field(default="", max_length=255, description="User display name")
 
 class UserLogin(BaseModel):
     email: str = Field(..., min_length=5, max_length=255, description="User email address")
-    password: str = Field(..., min_length=1, max_length=128, description="User password")
+    password: str = Field(..., min_length=1, max_length=72, description="User password")
 
 class ForgotPasswordRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255, description="Registered email address")
 
 class ResetPasswordRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255, description="Registered email address")
-    new_password: str = Field(..., min_length=6, max_length=128, description="New password")
-    token: Optional[str] = Field(default=None, description="Optional reset token")
+    new_password: str = Field(..., min_length=6, max_length=72, description="New password")
+    token: Optional[str] = Field(default=None, description="Signed password reset token")
 
 class GoogleAuthRequest(BaseModel):
     credential: Optional[str] = Field(default=None, description="Google JWT ID token or mock token")
