@@ -3061,6 +3061,36 @@
             });
           }
 
+          // If Clerk already has an active session, sync it with backend directly instead of erroring "You're already signed in"
+          const existingSessionId =
+            (window.Clerk.session && window.Clerk.session.id) ||
+            (window.Clerk.client && window.Clerk.client.sessions && window.Clerk.client.sessions[0] && window.Clerk.client.sessions[0].id);
+          if (existingSessionId) {
+            let clerkToken = undefined;
+            if (window.Clerk.session && typeof window.Clerk.session.getToken === "function") {
+              try { clerkToken = await window.Clerk.session.getToken(); } catch (_) {}
+            }
+            const res = await fetch(`${API_BASE}/auth/social`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                provider: "google",
+                credential: clerkToken,
+                clerkSessionId: existingSessionId
+              })
+            });
+            const data = await res.json();
+            if (res.ok && data.token) {
+              try { sessionStorage.removeItem("pulsetask_clerk_oauth_in_progress"); } catch (_) {}
+              onAuthSuccess(data);
+              if (!isMandatory && onClose) onClose();
+              setLoading(false);
+              return;
+            }
+            // If stale Clerk session could not be verified, sign out of Clerk cleanly so fresh Google OAuth can launch
+            try { await window.Clerk.signOut(); } catch (_) {}
+          }
+
           const targetUrl = window.location.origin + window.location.pathname;
 
           const redirectOptions = {

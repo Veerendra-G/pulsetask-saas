@@ -65,11 +65,12 @@ def verify_google_id_token(id_token: str) -> Optional[Dict[str, Any]]:
 
 def verify_clerk_session(session_id: str, clerk_secret_key: str) -> Optional[Dict[str, Any]]:
     """Verify an active Clerk session via Clerk's Backend API and return the verified user's email."""
-    if not session_id or not clerk_secret_key or not re.match(r"^sess_[A-Za-z0-9]+$", session_id):
+    if not session_id or not clerk_secret_key or not re.match(r"^sess_[A-Za-z0-9_-]+$", session_id):
         return None
     headers = {
         "Authorization": f"Bearer {clerk_secret_key}",
         "Accept": "application/json",
+        "User-Agent": "PulseTask-Backend/2.0",
     }
     try:
         sess_req = urllib.request.Request(f"https://api.clerk.com/v1/sessions/{session_id}", headers=headers)
