@@ -507,7 +507,13 @@
           if (window.Clerk && window.Clerk.session && typeof window.Clerk.session.getToken === "function") {
             try { clerkToken = await window.Clerk.session.getToken(); } catch (_) {}
           }
-          const clerkSessionId = (window.Clerk && window.Clerk.session && window.Clerk.session.id) || undefined;
+          const cClient = window.Clerk && window.Clerk.client;
+          const clerkSessionId =
+            (window.Clerk && window.Clerk.session && window.Clerk.session.id) ||
+            (cClient && cClient.sessions && cClient.sessions[0] && cClient.sessions[0].id) ||
+            (cClient && cClient.signIn && cClient.signIn.createdSessionId) ||
+            (cClient && cClient.signUp && cClient.signUp.createdSessionId) ||
+            undefined;
           const res = await fetch(`${API_BASE}/auth/social`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -588,8 +594,49 @@
 
             setAuthProgressMessage("Verifying Google account authorization...");
 
-            // 1. Fulfill any missing requirements if Clerk signUp is in missing_requirements
+            // 1. Handle Clerk redirect callback FIRST if auth params present
+            if (hasAuthParams && window.Clerk.handleRedirectCallback) {
+              try {
+                await window.Clerk.handleRedirectCallback(
+                  {
+                    signInFallbackRedirectUrl: window.location.origin + window.location.pathname,
+                    signUpFallbackRedirectUrl: window.location.origin + window.location.pathname,
+                    afterSignInUrl: window.location.origin + window.location.pathname,
+                    afterSignUpUrl: window.location.origin + window.location.pathname,
+                    continueSignUpUrl: window.location.origin + window.location.pathname,
+                  },
+                  async (to) => {
+                    // Avoid wiping search query immediately
+                  }
+                );
+              } catch (cbErr) {
+                console.warn("Clerk redirect callback notice:", cbErr);
+              }
+            }
+
+            // 2. Transfer external account if transferable
             const client = window.Clerk.client;
+            if (client && client.signIn && client.signIn.firstFactorVerification && client.signIn.firstFactorVerification.status === "transferable") {
+              try {
+                const sup = await client.signUp.create({ transfer: true });
+                if (sup.status === "complete" && sup.createdSessionId && window.Clerk.setActive) {
+                  await window.Clerk.setActive({ session: sup.createdSessionId });
+                } else if (sup.status === "missing_requirements") {
+                  const patch = {};
+                  if (sup.missingFields && sup.missingFields.includes("password")) {
+                    patch.password = "PulseTaskOauth@" + Math.floor(100000 + Math.random() * 900000);
+                  }
+                  const updated = await client.signUp.update(patch);
+                  if (updated.status === "complete" && updated.createdSessionId && window.Clerk.setActive) {
+                    await window.Clerk.setActive({ session: updated.createdSessionId });
+                  }
+                }
+              } catch (trErr) {
+                console.warn("Clerk transfer notice:", trErr);
+              }
+            }
+
+            // 3. Fulfill any missing requirements if Clerk signUp is in missing_requirements
             if (client && client.signUp && client.signUp.status === "missing_requirements") {
               try {
                 const updatePayload = {};
@@ -613,47 +660,6 @@
               }
             }
 
-            // 2. Transfer external account if transferable
-            if (client && client.signIn && client.signIn.firstFactorVerification && client.signIn.firstFactorVerification.status === "transferable") {
-              try {
-                const sup = await client.signUp.create({ transfer: true });
-                if (sup.status === "complete" && sup.createdSessionId && window.Clerk.setActive) {
-                  await window.Clerk.setActive({ session: sup.createdSessionId });
-                } else if (sup.status === "missing_requirements") {
-                  const patch = {};
-                  if (sup.missingFields && sup.missingFields.includes("password")) {
-                    patch.password = "PulseTaskOauth@" + Math.floor(100000 + Math.random() * 900000);
-                  }
-                  const updated = await client.signUp.update(patch);
-                  if (updated.status === "complete" && updated.createdSessionId && window.Clerk.setActive) {
-                    await window.Clerk.setActive({ session: updated.createdSessionId });
-                  }
-                }
-              } catch (trErr) {
-                console.warn("Clerk transfer notice:", trErr);
-              }
-            }
-
-            // 3. Handle Clerk redirect callback if auth params present
-            if (hasAuthParams && window.Clerk.handleRedirectCallback) {
-              try {
-                await window.Clerk.handleRedirectCallback(
-                  {
-                    signInFallbackRedirectUrl: window.location.origin + window.location.pathname,
-                    signUpFallbackRedirectUrl: window.location.origin + window.location.pathname,
-                    afterSignInUrl: window.location.origin + window.location.pathname,
-                    afterSignUpUrl: window.location.origin + window.location.pathname,
-                    continueSignUpUrl: window.location.origin + window.location.pathname,
-                  },
-                  async (to) => {
-                    // Avoid wiping search query immediately
-                  }
-                );
-              } catch (cbErr) {
-                console.warn("Clerk redirect callback notice:", cbErr);
-              }
-            }
-
             // 4. Activate any pending session
             if (!window.Clerk.session && window.Clerk.client) {
               const pendingSessionId = 
@@ -670,26 +676,30 @@
               }
             }
 
-            // 5. Polling loop to capture hydrated user or extract verified Google account
+            // 5. Polling loop to capture hydrated Clerk user/session before calling backend
             for (let attempt = 0; attempt < 35; attempt++) {
               if (isProcessingUserRef.current) break;
 
-              const activeUser = window.Clerk.user || (window.Clerk.session && window.Clerk.session.user);
-              if (activeUser) {
+              const currClerk = window.Clerk;
+              const cClient = currClerk.client;
+              const hasSessionId =
+                (currClerk.session && currClerk.session.id) ||
+                (cClient && cClient.sessions && cClient.sessions[0] && cClient.sessions[0].id) ||
+                (cClient && cClient.signIn && cClient.signIn.createdSessionId) ||
+                (cClient && cClient.signUp && cClient.signUp.createdSessionId);
+
+              const activeUser = currClerk.user || (currClerk.session && currClerk.session.user);
+              if (activeUser && hasSessionId) {
                 await processUser(activeUser);
                 break;
               }
 
-              const currClerk = window.Clerk;
-              const extracted = extractEmailFromAny(currClerk, 0) || extractEmailFromAny(rawSearch, 0) || extractEmailFromAny(window.location.search, 0);
-              if (extracted) {
-                setAuthProgressMessage(`Setting up workspace for ${extracted}...`);
-                await processUser({
-                  email: extracted,
-                  name: (currClerk.user && currClerk.user.fullName) || (currClerk.client && currClerk.client.signUp && [currClerk.client.signUp.firstName, currClerk.client.signUp.lastName].filter(Boolean).join(" ")) || extracted.split("@")[0],
-                  picture: (currClerk.user && currClerk.user.imageUrl) || ""
-                });
-                break;
+              if (hasSessionId) {
+                const extracted = extractEmailFromAny(currClerk, 0) || extractEmailFromAny(rawSearch, 0);
+                if (extracted) {
+                  await processUser({ email: extracted, name: extracted.split("@")[0], picture: "" });
+                  break;
+                }
               }
 
               await new Promise(r => setTimeout(r, 200));
