@@ -3,7 +3,7 @@
 import json
 import uuid
 from typing import Any, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
 
@@ -16,14 +16,16 @@ router = APIRouter(tags=["Tasks"])
 
 @router.get("/tasks", response_model=List[TaskResponse])
 def get_tasks(
+    limit: int = Query(default=100, ge=1, le=500, description="Max tasks to return"),
+    offset: int = Query(default=0, ge=0, description="Number of tasks to skip"),
     current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 200;",
-                (current_user["id"],),
+                "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT %s OFFSET %s;",
+                (current_user["id"], limit, offset),
             )
             return [row_to_task_dict(row) for row in cur.fetchall()]
     except Exception:

@@ -379,6 +379,13 @@ class MainApiTests(unittest.TestCase):
         self.assertEqual(user["id"], "u-cookie")
         self.assertEqual(user["email"], "cookie@example.com")
 
+    def test_get_tasks_supports_pagination(self):
+        cur = FakeCursor(fetchall_results=[[]])
+        conn = FakeConn(cur)
+        res = tasks_router.get_tasks(limit=25, offset=50, current_user={"id": "user-1"}, conn=conn)
+        self.assertEqual(res, [])
+        self.assertEqual(cur.executed[0][1], ("user-1", 25, 50))
+
 
 if __name__ == "__main__":
     unittest.main()
