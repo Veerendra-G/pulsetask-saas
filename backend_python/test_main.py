@@ -168,19 +168,26 @@ class MainApiTests(unittest.TestCase):
             auth_mod.get_current_user_required(HTTPAuthorizationCredentials(scheme="Bearer", credentials=reset_tok))
         self.assertEqual(ctx_reset.exception.status_code, 401)
 
+        # BE-08: Optional auth must reject invalid tokens with 401 rather than degrading to guest
+        self.assertIsNone(auth_mod.get_current_user_optional(None))
+        with self.assertRaises(HTTPException) as ctx_opt_bad:
+            auth_mod.get_current_user_optional(HTTPAuthorizationCredentials(scheme="Bearer", credentials=forged))
+        self.assertEqual(ctx_opt_bad.exception.status_code, 401)
+
     def test_create_task_validation_and_unique_conflict(self):
         conn = FakeConn(FakeCursor())
+        user = {"id": "user-1"}
         with self.assertRaises(HTTPException) as ctx_empty:
-            tasks_router.create_task(TaskCreate(title="   "), current_user=None, conn=conn)
+            tasks_router.create_task(TaskCreate(title="   "), current_user=user, conn=conn)
         self.assertEqual(ctx_empty.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as ctx_bad_id:
-            tasks_router.create_task(TaskCreate(title="Valid", id="bad id!"), current_user=None, conn=conn)
+            tasks_router.create_task(TaskCreate(title="Valid", id="bad id!"), current_user=user, conn=conn)
         self.assertEqual(ctx_bad_id.exception.status_code, 400)
 
         conn_dup = FakeConn(FakeCursor(execute_side_effect=pg_errors.UniqueViolation("duplicate key")))
         with self.assertRaises(HTTPException) as ctx_dup:
-            tasks_router.create_task(TaskCreate(title="Valid", id="task-1"), current_user=None, conn=conn_dup)
+            tasks_router.create_task(TaskCreate(title="Valid", id="task-1"), current_user=user, conn=conn_dup)
         self.assertEqual(ctx_dup.exception.status_code, 409)
         self.assertTrue(conn_dup.rolled_back)
 
@@ -198,11 +205,6 @@ class MainApiTests(unittest.TestCase):
             "created_at": None,
         }
 
-        conn_guest = FakeConn(FakeCursor(fetchone_results=[owned_row]))
-        with self.assertRaises(HTTPException) as ctx_unauth:
-            tasks_router.update_task("task-owned", TaskUpdate(title="Hacked"), current_user=None, conn=conn_guest)
-        self.assertEqual(ctx_unauth.exception.status_code, 401)
-
         conn_other = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_forbid:
             tasks_router.update_task(
@@ -212,6 +214,18 @@ class MainApiTests(unittest.TestCase):
                 conn=conn_other,
             )
         self.assertEqual(ctx_forbid.exception.status_code, 403)
+
+        # Also reject attempts to modify legacy null-owner rows
+        null_owner_row = {**owned_row, "user_id": None}
+        conn_null = FakeConn(FakeCursor(fetchone_results=[null_owner_row]))
+        with self.assertRaises(HTTPException) as ctx_null:
+            tasks_router.update_task(
+                "task-owned",
+                TaskUpdate(title="Hacked"),
+                current_user={"id": "user-attacker"},
+                conn=conn_null,
+            )
+        self.assertEqual(ctx_null.exception.status_code, 403)
 
         updated_row = {**owned_row, "title": "Updated"}
         conn_owner = FakeConn(FakeCursor(fetchone_results=[owned_row, updated_row]))
@@ -227,11 +241,6 @@ class MainApiTests(unittest.TestCase):
     def test_delete_task_enforces_ownership(self):
         owned_row = {"id": "task-owned", "user_id": "user-owner"}
 
-        conn_guest = FakeConn(FakeCursor(fetchone_results=[owned_row]))
-        with self.assertRaises(HTTPException) as ctx_unauth:
-            tasks_router.delete_task("task-owned", current_user=None, conn=conn_guest)
-        self.assertEqual(ctx_unauth.exception.status_code, 401)
-
         conn_other = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_forbid:
             tasks_router.delete_task("task-owned", current_user={"id": "user-other"}, conn=conn_other)
@@ -242,14 +251,7 @@ class MainApiTests(unittest.TestCase):
         self.assertTrue(res["success"])
         self.assertTrue(conn_owner.committed)
 
-    def test_clear_completed_tasks_scopes_guest_to_null_user_id(self):
-        cursor_guest = FakeCursor(rowcount=2)
-        conn_guest = FakeConn(cursor_guest)
-        res_guest = tasks_router.clear_completed_tasks(current_user=None, conn=conn_guest)
-        self.assertEqual(res_guest["deletedCount"], 2)
-        query_guest, _ = cursor_guest.executed[0]
-        self.assertIn("user_id IS NULL", query_guest)
-
+    def test_clear_completed_tasks_is_strictly_user_scoped(self):
         cursor_user = FakeCursor(rowcount=3)
         conn_user = FakeConn(cursor_user)
         res_user = tasks_router.clear_completed_tasks(current_user={"id": "user-1"}, conn=conn_user)
@@ -274,6 +276,7 @@ class MainApiTests(unittest.TestCase):
         body = main.app.openapi()
         self.assertIn("/api/tasks", body["paths"])
         self.assertIn("/api/ai/assistant", body["paths"])
+        self.assertNotIn("/tasks", body["paths"])
 
         cors_mw = [m for m in main.app.user_middleware if m.cls is main.CORSMiddleware][0]
         self.assertFalse(cors_mw.kwargs["allow_credentials"])
@@ -321,15 +324,18 @@ class MainApiTests(unittest.TestCase):
                 return False
 
         malformed_gemini = json.dumps({"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
+        conn = FakeConn(FakeCursor(fetchall_results=[[
+            {"id": "t1", "title": "Deploy Redis", "description": "", "status": "todo", "priority": "high", "project": "Engineering", "due_date": "2026-11-30", "tags": [], "user_id": "user-1", "created_at": None}
+        ]]))
         with patch("urllib.request.urlopen", return_value=FakeResp(malformed_gemini)):
             payload = AIAssistantRequest(
                 text="What tasks are due today?",
                 currentDate="2026-11-30",
                 existingProjects=["Engineering"],
-                tasks=[{"id": "t1", "title": "Deploy Redis", "status": "todo", "priority": "high", "project": "Engineering", "dueDate": "2026-11-30"}],
+                tasks=[],
                 apiKey="fake-user-key",
             )
-            res = asyncio.run(ai_router.ai_assistant(payload, current_user=None))
+            res = asyncio.run(ai_router.ai_assistant(payload, current_user={"id": "user-1"}, conn=conn))
         self.assertEqual(res.source, "heuristic")
         self.assertEqual(res.action, "list_tasks")
 

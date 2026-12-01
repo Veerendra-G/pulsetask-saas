@@ -1,43 +1,30 @@
-"""Task CRUD router with ownership isolation and PostgreSQL persistence."""
+"""Task CRUD router with strict authentication and owner-scoped SQL isolation."""
 
 import json
 import uuid
-from typing import Any, List, Optional
+from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
 
-from auth import get_current_user_optional
+from auth import get_current_user_required
 from models import TaskCreate, TaskResponse, TaskUpdate
 from shared import get_db, row_to_task_dict, validate_task_id
 
 router = APIRouter(tags=["Tasks"])
 
 
-def _verify_task_ownership(existing: dict, current_user: Optional[dict], action: str) -> None:
-    """Enforce owner-only access on user-owned tasks."""
-    owner_id = existing.get("user_id")
-    if owner_id is not None:
-        if not current_user:
-            raise HTTPException(status_code=401, detail=f"Authentication required to {action} this task.")
-        if owner_id != current_user["id"]:
-            raise HTTPException(status_code=403, detail=f"Not authorized to {action} this task.")
-
-
 @router.get("/tasks", response_model=List[TaskResponse])
 def get_tasks(
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            if current_user:
-                cur.execute(
-                    "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC;",
-                    (current_user["id"],),
-                )
-            else:
-                cur.execute("SELECT * FROM tasks WHERE user_id IS NULL ORDER BY created_at DESC;")
+            cur.execute(
+                "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 200;",
+                (current_user["id"],),
+            )
             return [row_to_task_dict(row) for row in cur.fetchall()]
     except Exception:
         raise HTTPException(status_code=500, detail="Failed to fetch tasks.")
@@ -46,7 +33,7 @@ def get_tasks(
 @router.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def create_task(
     task: TaskCreate,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):
     clean_title = (task.title or "").strip()
@@ -57,7 +44,7 @@ def create_task(
         validate_task_id(task.id)
 
     task_id = task.id or f"task-{uuid.uuid4().hex[:16]}"
-    user_id = current_user["id"] if current_user else None
+    user_id = current_user["id"]
 
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -96,7 +83,7 @@ def create_task(
 def update_task(
     task_id: str,
     task: TaskUpdate,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):
     try:
@@ -105,8 +92,8 @@ def update_task(
             existing = cur.fetchone()
             if not existing:
                 raise HTTPException(status_code=404, detail="Task not found")
-
-            _verify_task_ownership(existing, current_user, action="modify")
+            if existing.get("user_id") != current_user["id"]:
+                raise HTTPException(status_code=403, detail="Not authorized to modify this task.")
 
             title = task.title.strip() if task.title is not None else existing["title"]
             if not title:
@@ -116,7 +103,7 @@ def update_task(
                 """
                 UPDATE tasks
                 SET title = %s, description = %s, status = %s, priority = %s, project = %s, due_date = %s, tags = %s
-                WHERE id = %s
+                WHERE id = %s AND user_id = %s
                 RETURNING *;
                 """,
                 (
@@ -128,9 +115,12 @@ def update_task(
                     task.dueDate if task.dueDate is not None else existing["due_date"],
                     json.dumps(task.tags) if task.tags is not None else json.dumps(existing["tags"] or []),
                     task_id,
+                    current_user["id"],
                 ),
             )
             row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Task not found")
             conn.commit()
             return row_to_task_dict(row)
     except HTTPException:
@@ -143,7 +133,7 @@ def update_task(
 @router.delete("/tasks/{task_id}")
 def delete_task(
     task_id: str,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):
     try:
@@ -152,10 +142,13 @@ def delete_task(
             existing = cur.fetchone()
             if not existing:
                 raise HTTPException(status_code=404, detail="Task not found")
+            if existing.get("user_id") != current_user["id"]:
+                raise HTTPException(status_code=403, detail="Not authorized to delete this task.")
 
-            _verify_task_ownership(existing, current_user, action="delete")
-
-            cur.execute("DELETE FROM tasks WHERE id = %s RETURNING id;", (task_id,))
+            cur.execute(
+                "DELETE FROM tasks WHERE id = %s AND user_id = %s RETURNING id;",
+                (task_id, current_user["id"]),
+            )
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Task not found")
             conn.commit()
@@ -169,15 +162,15 @@ def delete_task(
 
 @router.delete("/tasks-clear/completed")
 def clear_completed_tasks(
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            if current_user:
-                cur.execute("DELETE FROM tasks WHERE status = 'completed' AND user_id = %s;", (current_user["id"],))
-            else:
-                cur.execute("DELETE FROM tasks WHERE status = 'completed' AND user_id IS NULL;")
+            cur.execute(
+                "DELETE FROM tasks WHERE status = 'completed' AND user_id = %s;",
+                (current_user["id"],),
+            )
             count = cur.rowcount
             conn.commit()
             return {"success": True, "deletedCount": count}

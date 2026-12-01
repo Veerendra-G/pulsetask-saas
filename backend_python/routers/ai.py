@@ -1,10 +1,11 @@
-"""Async AI router for voice task parsing and two-way conversational personal assistant."""
+"""Async AI router for voice task parsing and authenticated two-way personal assistant."""
 
 import os
-from typing import Optional
+from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException
+from psycopg2.extras import RealDictCursor
 
-from auth import get_current_user_optional
+from auth import get_current_user_required
 from models import (
     AIAssistantRequest,
     AIAssistantResponse,
@@ -14,8 +15,10 @@ from models import (
 from shared import (
     call_gemini_assistant_async,
     call_gemini_parse_task_async,
+    get_db,
     heuristic_assistant,
     heuristic_parse_task,
+    row_to_task_dict,
 )
 
 router = APIRouter(prefix="/ai", tags=["AI"])
@@ -24,14 +27,13 @@ router = APIRouter(prefix="/ai", tags=["AI"])
 @router.post("/parse-task", response_model=AIParseTaskResponse)
 async def ai_parse_task(
     payload: AIParseTaskRequest,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
 ):
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Voice transcript or task text is required.")
 
-    server_key = os.environ.get("GEMINI_API_KEY") if current_user else None
-    api_key = payload.apiKey or server_key
+    api_key = payload.apiKey or os.environ.get("GEMINI_API_KEY")
     result = None
     if api_key:
         result = await call_gemini_parse_task_async(
@@ -54,16 +56,28 @@ async def ai_parse_task(
 @router.post("/assistant", response_model=AIAssistantResponse)
 async def ai_assistant(
     payload: AIAssistantRequest,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_current_user_required),
+    conn: Any = Depends(get_db),
 ):
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Spoken instruction text is required.")
 
-    server_key = os.environ.get("GEMINI_API_KEY") if current_user else None
-    api_key = payload.apiKey or server_key
+    # Load authoritative tasks from the database for the authenticated user
+    db_tasks: List[dict] = []
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 50;",
+                (current_user["id"],),
+            )
+            db_tasks = [row_to_task_dict(row) for row in cur.fetchall()]
+    except Exception:
+        db_tasks = []
+
+    tasks = db_tasks if db_tasks else (payload.tasks or [])
+    api_key = payload.apiKey or os.environ.get("GEMINI_API_KEY")
     projects = payload.existingProjects or []
-    tasks = payload.tasks or []
 
     result = None
     if api_key:

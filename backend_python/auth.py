@@ -98,14 +98,16 @@ def decode_access_token(token: str) -> Optional[dict]:
 def get_current_user_optional(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
 ) -> Optional[dict]:
-    """Extract current user if a valid access Bearer token is provided, otherwise None."""
+    """Extract current user if Bearer token is provided; raise 401 if invalid, None if absent."""
     if not credentials or not credentials.credentials:
         return None
     payload = decode_access_token(credentials.credentials)
-    if not payload or "sub" not in payload:
-        return None
-    if payload.get("purpose", "access") != "access":
-        return None
+    if not payload or "sub" not in payload or payload.get("purpose", "access") != "access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return {
         "id": payload["sub"],
         "email": payload.get("email"),

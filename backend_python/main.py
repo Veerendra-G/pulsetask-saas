@@ -75,9 +75,8 @@ api_router.include_router(auth_router)
 api_router.include_router(tasks_router)
 api_router.include_router(ai_router)
 
-# Mount routers on both /api and root so /api/* and /* both resolve cleanly
+# Mount routers strictly under /api
 app.include_router(api_router, prefix="/api")
-app.include_router(api_router, prefix="")
 
 
 def get_frontend_html() -> Path | None:

@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import os
 import re
 import urllib.request
 from datetime import datetime, timedelta
@@ -9,6 +11,9 @@ from typing import Any, Dict, List, Optional
 
 from models import AIParseTaskResponse, AIAssistantResponse, AssistantMessage
 from .validators import ALLOWED_TASK_UPDATE_FIELDS
+
+logger = logging.getLogger("pulsetask.ai")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
 
 
 def heuristic_parse_task(
@@ -313,7 +318,7 @@ JSON schema required:
   "tags": ["1-3 relevant lowercase tags"]
 }}
 """
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
@@ -330,7 +335,7 @@ JSON schema required:
                     result["tags"] = []
                 return AIParseTaskResponse(**result).model_dump()
     except Exception as e:
-        print(f"Gemini API call notice: {type(e).__name__}")
+        logger.warning("Gemini API call notice: %s", type(e).__name__)
     return None
 
 
@@ -386,7 +391,7 @@ Decide the user's intent and respond ONLY with a valid JSON object matching this
   "updates": {{ "status": "completed", "priority": "urgent" }}
 }}
 """
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
@@ -405,5 +410,5 @@ Decide the user's intent and respond ONLY with a valid JSON object matching this
                     }
                 return AIAssistantResponse(**result).model_dump()
     except Exception as e:
-        print(f"Gemini assistant API notice: {type(e).__name__}")
+        logger.warning("Gemini assistant API notice: %s", type(e).__name__)
     return None

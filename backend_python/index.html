@@ -361,13 +361,18 @@
         return headers;
       };
 
-      // LocalStorage & Neon Database State
+      const getTaskCacheKey = (userObj) => (userObj && userObj.id ? `pulsetask_tasks_${userObj.id}` : "pulsetask_tasks_guest");
+
+      // LocalStorage & Neon Database State (partitioned by user ID)
       const [tasks, setTasks] = useState(() => {
         try {
-          const cached = localStorage.getItem("pulsetask_tasks_v2");
-          return cached ? JSON.parse(cached) : INITIAL_TASKS;
+          const uRaw = localStorage.getItem("pulsetask_user");
+          const u = uRaw ? JSON.parse(uRaw) : null;
+          if (!u || !u.id) return INITIAL_TASKS;
+          const cached = localStorage.getItem(`pulsetask_tasks_${u.id}`);
+          return cached ? JSON.parse(cached) : [];
         } catch {
-          return INITIAL_TASKS;
+          return [];
         }
       });
 
@@ -455,12 +460,16 @@
         if (window.Clerk && window.Clerk.user) {
           try { await window.Clerk.signOut(); } catch (e) { console.warn("Clerk signout notice:", e); }
         }
+        try {
+          localStorage.removeItem(getTaskCacheKey(currentUser));
+          localStorage.removeItem("pulsetask_tasks_v2");
+        } catch (_) {}
         localStorage.removeItem("pulsetask_token");
         localStorage.removeItem("pulsetask_user");
         setAuthToken("");
         setCurrentUser(null);
-        fetchNeonData("");
-        showToast("Signed out. Switched to Public Demo Mode.");
+        setTasks([]);
+        showToast("Signed out safely.");
       };
 
       // Mount tracking ref
@@ -711,14 +720,14 @@
         syncClerk();
       }, []);
 
-      // Save to localStorage as backup
+      // Save to user-scoped localStorage as backup
       useEffect(() => {
         try {
-          localStorage.setItem("pulsetask_tasks_v2", JSON.stringify(tasks));
+          localStorage.setItem(getTaskCacheKey(currentUser), JSON.stringify(tasks));
         } catch (e) {
           console.error("Failed to save tasks", e);
         }
-      }, [tasks]);
+      }, [tasks, currentUser]);
 
       // Apply Dark Mode class to <html>
       useEffect(() => {
@@ -780,7 +789,7 @@
           const newTask = {
             id: "task-" + Date.now(),
             ...taskData,
-            createdAt: new Date().toISOString().split("T")[0]
+            createdAt: formatLocalDate(new Date())
           };
           setTasks(prev => [newTask, ...prev]);
           showToast("Task created in Neon DB");
@@ -898,7 +907,7 @@
         const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(tasks, null, 2));
         const downloadAnchor = document.createElement("a");
         downloadAnchor.setAttribute("href", dataStr);
-        downloadAnchor.setAttribute("download", `pulsetask-backup-${new Date().toISOString().split("T")[0]}.json`);
+        downloadAnchor.setAttribute("download", `pulsetask-backup-${formatLocalDate(new Date())}.json`);
         document.body.appendChild(downloadAnchor);
         downloadAnchor.click();
         downloadAnchor.remove();
@@ -907,7 +916,7 @@
 
       // Filtered Tasks calculation
       const filteredTasks = useMemo(() => {
-        const todayStr = new Date().toISOString().split("T")[0];
+        const todayStr = formatLocalDate(new Date());
 
         return tasks.filter(task => {
           // Navigation filter
@@ -954,7 +963,7 @@
         const completed = tasks.filter(t => t.status === "completed").length;
         const inProgress = tasks.filter(t => t.status === "in_progress").length;
         const todo = tasks.filter(t => t.status === "todo").length;
-        const todayStr = new Date().toISOString().split("T")[0];
+        const todayStr = formatLocalDate(new Date());
         const overdue = tasks.filter(t => t.status !== "completed" && t.dueDate && t.dueDate < todayStr).length;
         const rate = total === 0 ? 0 : Math.round((completed / total) * 100);
 
@@ -1074,8 +1083,8 @@
               <div className="px-3 py-2 space-y-1">
                 {[
                   { id: "all", label: "All Tasks", icon: "inbox", count: stats.total },
-                  { id: "today", label: "Due Today", icon: "calendar", count: tasks.filter(t => t.dueDate === new Date().toISOString().split("T")[0]).length },
-                  { id: "upcoming", label: "Upcoming", icon: "clock", count: tasks.filter(t => t.dueDate && t.dueDate > new Date().toISOString().split("T")[0]).length },
+                  { id: "today", label: "Due Today", icon: "calendar", count: tasks.filter(t => t.dueDate === formatLocalDate(new Date())).length },
+                  { id: "upcoming", label: "Upcoming", icon: "clock", count: tasks.filter(t => t.dueDate && t.dueDate > formatLocalDate(new Date())).length },
                   { id: "completed", label: "Completed", icon: "checkCircle", count: stats.completed },
                 ].map(item => (
                   <button
@@ -1428,7 +1437,7 @@
                   ) : (
                     filteredTasks.map(task => {
                       const isDone = task.status === "completed";
-                      const isOverdue = task.dueDate && task.dueDate < new Date().toISOString().split("T")[0] && !isDone;
+                      const isOverdue = task.dueDate && task.dueDate < formatLocalDate(new Date()) && !isDone;
 
                       return (
                         <div
@@ -1743,7 +1752,7 @@
       const [priority, setPriority] = useState(task?.priority || "medium");
       const [project, setProject] = useState(task?.project || "Engineering");
       const [status, setStatus] = useState(task?.status || "todo");
-      const [dueDate, setDueDate] = useState(task?.dueDate || new Date().toISOString().split("T")[0]);
+      const [dueDate, setDueDate] = useState(task?.dueDate || formatLocalDate(new Date()));
 
       const handleSubmit = (e) => {
         e.preventDefault();
