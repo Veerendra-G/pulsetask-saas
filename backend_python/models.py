@@ -139,23 +139,41 @@ class AIParseTaskResponse(BaseModel):
 
 # --- Two-Way Conversational Personal Assistant Models ---
 class AssistantMessage(BaseModel):
-    role: str = Field(..., max_length=16)
+    role: Literal["user", "assistant"]
     text: str = Field(..., max_length=2000)
+
+
+class AssistantTaskContext(BaseModel):
+    id: str = Field(..., max_length=64)
+    title: str = Field(..., max_length=255)
+    status: Optional[str] = Field(default="todo", max_length=32)
+    priority: Optional[str] = Field(default="medium", max_length=16)
+    project: Optional[str] = Field(default="Engineering", max_length=64)
+    dueDate: Optional[str] = Field(default=None, max_length=32)
 
 
 class AIAssistantRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000, description="User spoken instruction")
     currentDate: Optional[str] = Field(default=None, max_length=32)
     existingProjects: Optional[List[str]] = Field(default_factory=list, max_length=30)
-    tasks: Optional[List[dict]] = Field(default_factory=list, max_length=50, description="Current tasks context")
+    tasks: Optional[List[AssistantTaskContext]] = Field(default_factory=list, max_length=50, description="Current tasks context")
     history: Optional[List[AssistantMessage]] = Field(default_factory=list, max_length=20)
     apiKey: Optional[str] = Field(default=None, max_length=256)
 
 
 class AIAssistantResponse(BaseModel):
-    reply: str
-    action: str = "chat"
+    reply: str = Field(..., min_length=1, max_length=2000)
+    action: Literal[
+        "create_task",
+        "complete_task",
+        "delete_task",
+        "confirm_delete",
+        "update_task",
+        "list_tasks",
+        "chat",
+    ] = "chat"
     taskData: Optional[dict] = None
     targetTaskId: Optional[str] = None
     updates: Optional[dict] = None
+    source: str = "gemini"
     source: str = "gemini"

@@ -31,7 +31,7 @@ router = APIRouter(prefix="/ai", tags=["AI"])
 def _fetch_user_tasks_sync(conn: Any, user_id: str) -> List[dict]:
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(
-            "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 50;",
+            "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 200;",
             (user_id,),
         )
         return [row_to_task_dict(row) for row in cur.fetchall()]
@@ -86,7 +86,7 @@ async def ai_assistant(
         logger.warning("Failed to fetch user tasks for AI assistant: %s", exc)
         db_tasks = []
 
-    tasks = db_tasks if db_tasks else (payload.tasks or [])
+    tasks = db_tasks if db_tasks else ([t.model_dump() for t in payload.tasks] if payload.tasks else [])
     api_key = payload.apiKey or os.environ.get("GEMINI_API_KEY")
     projects = payload.existingProjects or []
 
