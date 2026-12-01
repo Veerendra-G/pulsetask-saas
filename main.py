@@ -3,8 +3,9 @@
 import sys
 from pathlib import Path
 
-backend_dir = Path(__file__).resolve().parent / "backend_python"
+root_dir = Path(__file__).resolve().parent
+backend_dir = root_dir / "backend_python"
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
-from main import app  # noqa: E402, F401
+from backend_python.main import app  # noqa: E402, F401
