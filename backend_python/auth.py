@@ -15,9 +15,13 @@ if env_path.exists():
 else:
     load_dotenv()
 
-SECRET_KEY = os.getenv("JWT_SECRET")
-if not SECRET_KEY:
-    raise RuntimeError("JWT_SECRET environment variable must be set.")
+def _get_secret_key() -> str:
+    """Return JWT_SECRET from environment or fail fast if missing."""
+    secret = os.getenv("JWT_SECRET")
+    if not secret:
+        raise RuntimeError("JWT_SECRET environment variable must be set.")
+    return secret
+
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
@@ -66,7 +70,7 @@ def create_access_token(user_id: str, email: str, name: Optional[str] = None) ->
         "exp": expire,
         "iat": now,
     }
-    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(payload, _get_secret_key(), algorithm=ALGORITHM)
 
 
 def create_reset_token(user_id: str, email: str) -> str:
@@ -80,13 +84,13 @@ def create_reset_token(user_id: str, email: str) -> str:
         "exp": expire,
         "iat": now,
     }
-    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(payload, _get_secret_key(), algorithm=ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[dict]:
     """Decode and validate a JWT token."""
     try:
-        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return jwt.decode(token, _get_secret_key(), algorithms=[ALGORITHM])
     except Exception:
         return None
 

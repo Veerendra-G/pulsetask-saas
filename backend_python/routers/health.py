@@ -1,6 +1,7 @@
 """System health check router."""
 
 import asyncio
+import os
 from fastapi import APIRouter
 from database import get_db_connection
 
@@ -34,5 +35,5 @@ async def health_check():
         "version": "2.0.0",
         "runtime": "Python 3.12",
         "database": "Neon PostgreSQL connected" if db_ok else "Neon PostgreSQL unavailable",
-        "auth": "JWT + bcrypt enabled",
+        "auth": "JWT + bcrypt enabled" if os.getenv("JWT_SECRET") else "JWT_SECRET not configured",
     }
