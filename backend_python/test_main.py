@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from psycopg2 import errors as pg_errors
@@ -12,7 +12,9 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import main  # noqa: E402
-from models import TaskCreate, TaskUpdate, UserRegister  # noqa: E402
+from models import AIAssistantRequest, TaskCreate, TaskUpdate, UserRegister  # noqa: E402
+from routers import ai as ai_router, auth as auth_router, health as health_router, tasks as tasks_router  # noqa: E402
+from shared import db_utils, nlp_utils  # noqa: E402
 
 
 class FakeCursor:
@@ -64,7 +66,7 @@ class FakeConn:
 class MainApiTests(unittest.TestCase):
     def test_get_db_closes_on_success_and_rolls_back_on_error(self):
         conn_ok = FakeConn(FakeCursor())
-        with patch.object(main, "get_db_connection", return_value=conn_ok):
+        with patch.object(db_utils, "get_db_connection", return_value=conn_ok):
             gen = main.get_db()
             yielded = next(gen)
             self.assertIs(yielded, conn_ok)
@@ -74,7 +76,7 @@ class MainApiTests(unittest.TestCase):
         self.assertFalse(conn_ok.rolled_back)
 
         conn_err = FakeConn(FakeCursor())
-        with patch.object(main, "get_db_connection", return_value=conn_err):
+        with patch.object(db_utils, "get_db_connection", return_value=conn_err):
             gen = main.get_db()
             next(gen)
             with self.assertRaises(RuntimeError):
@@ -85,38 +87,38 @@ class MainApiTests(unittest.TestCase):
     def test_register_validates_email_and_whitespace_password(self):
         conn = FakeConn(FakeCursor())
         with self.assertRaises(HTTPException) as ctx:
-            main.register(UserRegister(email="invalid-email", password="secret123", name="Test"), conn=conn)
+            asyncio.run(auth_router.register(UserRegister(email="invalid-email", password="secret123", name="Test"), conn=conn))
         self.assertEqual(ctx.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as ctx2:
-            main.register(UserRegister(email="a@example.com", password="      ", name="Test"), conn=conn)
+            asyncio.run(auth_router.register(UserRegister(email="a@example.com", password="      ", name="Test"), conn=conn))
         self.assertEqual(ctx2.exception.status_code, 400)
 
     def test_register_duplicate_returns_409_and_hides_internal_errors(self):
         conn_dup = FakeConn(FakeCursor(fetchone_results=[None]))
         with self.assertRaises(HTTPException) as ctx:
-            main.register(UserRegister(email="dup@example.com", password="password123", name="Dup"), conn=conn_dup)
+            asyncio.run(auth_router.register(UserRegister(email="dup@example.com", password="password123", name="Dup"), conn=conn_dup))
         self.assertEqual(ctx.exception.status_code, 409)
 
         conn_err = FakeConn(FakeCursor(execute_side_effect=RuntimeError("sensitive sql details")))
         with self.assertRaises(HTTPException) as ctx_err:
-            main.register(UserRegister(email="ok@example.com", password="password123", name="Ok"), conn=conn_err)
+            asyncio.run(auth_router.register(UserRegister(email="ok@example.com", password="password123", name="Ok"), conn=conn_err))
         self.assertEqual(ctx_err.exception.status_code, 500)
         self.assertNotIn("sensitive sql details", ctx_err.exception.detail)
 
     def test_create_task_validation_and_unique_conflict(self):
         conn = FakeConn(FakeCursor())
         with self.assertRaises(HTTPException) as ctx_empty:
-            main.create_task(TaskCreate(title="   "), current_user=None, conn=conn)
+            asyncio.run(tasks_router.create_task(TaskCreate(title="   "), current_user=None, conn=conn))
         self.assertEqual(ctx_empty.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as ctx_bad_id:
-            main.create_task(TaskCreate(title="Valid", id="bad id!"), current_user=None, conn=conn)
+            asyncio.run(tasks_router.create_task(TaskCreate(title="Valid", id="bad id!"), current_user=None, conn=conn))
         self.assertEqual(ctx_bad_id.exception.status_code, 400)
 
         conn_dup = FakeConn(FakeCursor(execute_side_effect=pg_errors.UniqueViolation("duplicate key")))
         with self.assertRaises(HTTPException) as ctx_dup:
-            main.create_task(TaskCreate(title="Valid", id="task-1"), current_user=None, conn=conn_dup)
+            asyncio.run(tasks_router.create_task(TaskCreate(title="Valid", id="task-1"), current_user=None, conn=conn_dup))
         self.assertEqual(ctx_dup.exception.status_code, 409)
         self.assertTrue(conn_dup.rolled_back)
 
@@ -134,31 +136,32 @@ class MainApiTests(unittest.TestCase):
             "created_at": None,
         }
 
-        # Guest cannot edit user-owned task
         conn_guest = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_unauth:
-            main.update_task("task-owned", TaskUpdate(title="Hacked"), current_user=None, conn=conn_guest)
+            asyncio.run(tasks_router.update_task("task-owned", TaskUpdate(title="Hacked"), current_user=None, conn=conn_guest))
         self.assertEqual(ctx_unauth.exception.status_code, 401)
 
-        # Different user cannot edit user-owned task
         conn_other = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_forbid:
-            main.update_task(
-                "task-owned",
-                TaskUpdate(title="Hacked"),
-                current_user={"id": "user-attacker"},
-                conn=conn_other,
+            asyncio.run(
+                tasks_router.update_task(
+                    "task-owned",
+                    TaskUpdate(title="Hacked"),
+                    current_user={"id": "user-attacker"},
+                    conn=conn_other,
+                )
             )
         self.assertEqual(ctx_forbid.exception.status_code, 403)
 
-        # Owner can edit
         updated_row = {**owned_row, "title": "Updated"}
         conn_owner = FakeConn(FakeCursor(fetchone_results=[owned_row, updated_row]))
-        res = main.update_task(
-            "task-owned",
-            TaskUpdate(title="Updated"),
-            current_user={"id": "user-owner"},
-            conn=conn_owner,
+        res = asyncio.run(
+            tasks_router.update_task(
+                "task-owned",
+                TaskUpdate(title="Updated"),
+                current_user={"id": "user-owner"},
+                conn=conn_owner,
+            )
         )
         self.assertEqual(res["title"], "Updated")
         self.assertTrue(conn_owner.committed)
@@ -168,38 +171,38 @@ class MainApiTests(unittest.TestCase):
 
         conn_guest = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_unauth:
-            main.delete_task("task-owned", current_user=None, conn=conn_guest)
+            asyncio.run(tasks_router.delete_task("task-owned", current_user=None, conn=conn_guest))
         self.assertEqual(ctx_unauth.exception.status_code, 401)
 
         conn_other = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_forbid:
-            main.delete_task("task-owned", current_user={"id": "user-other"}, conn=conn_other)
+            asyncio.run(tasks_router.delete_task("task-owned", current_user={"id": "user-other"}, conn=conn_other))
         self.assertEqual(ctx_forbid.exception.status_code, 403)
 
         conn_owner = FakeConn(FakeCursor(fetchone_results=[owned_row, {"id": "task-owned"}]))
-        res = main.delete_task("task-owned", current_user={"id": "user-owner"}, conn=conn_owner)
+        res = asyncio.run(tasks_router.delete_task("task-owned", current_user={"id": "user-owner"}, conn=conn_owner))
         self.assertTrue(res["success"])
         self.assertTrue(conn_owner.committed)
 
     def test_clear_completed_tasks_scopes_guest_to_null_user_id(self):
         cursor_guest = FakeCursor(rowcount=2)
         conn_guest = FakeConn(cursor_guest)
-        res_guest = main.clear_completed_tasks(current_user=None, conn=conn_guest)
+        res_guest = asyncio.run(tasks_router.clear_completed_tasks(current_user=None, conn=conn_guest))
         self.assertEqual(res_guest["deletedCount"], 2)
         query_guest, _ = cursor_guest.executed[0]
         self.assertIn("user_id IS NULL", query_guest)
 
         cursor_user = FakeCursor(rowcount=3)
         conn_user = FakeConn(cursor_user)
-        res_user = main.clear_completed_tasks(current_user={"id": "user-1"}, conn=conn_user)
+        res_user = asyncio.run(tasks_router.clear_completed_tasks(current_user={"id": "user-1"}, conn=conn_user))
         self.assertEqual(res_user["deletedCount"], 3)
         query_user, params_user = cursor_user.executed[0]
         self.assertIn("user_id = %s", query_user)
         self.assertEqual(params_user, ("user-1",))
 
     def test_health_check_handles_db_failure_cleanly(self):
-        with patch.object(main, "get_db_connection", side_effect=RuntimeError("db down")):
-            res = main.health_check()
+        with patch.object(health_router, "get_db_connection", side_effect=RuntimeError("db down")):
+            res = asyncio.run(health_router.health_check())
         self.assertEqual(res["status"], "degraded")
         self.assertIn("unavailable", res["database"])
 
@@ -210,7 +213,6 @@ class MainApiTests(unittest.TestCase):
             TaskUpdate(priority="critical")
 
     def test_asgi_openapi_and_cors_config(self):
-        # Verify OpenAPI schema builds cleanly without route or model errors
         body = main.app.openapi()
         self.assertIn("/api/tasks", body["paths"])
         self.assertIn("/api/ai/assistant", body["paths"])
@@ -219,12 +221,12 @@ class MainApiTests(unittest.TestCase):
         self.assertFalse(cors_mw.kwargs["allow_credentials"])
 
     def test_heuristic_parse_task_preserves_meaningful_words(self):
-        res1 = main.heuristic_parse_task("Fix security bug tomorrow", current_date_str="2026-11-30")
+        res1 = nlp_utils.heuristic_parse_task("Fix security bug tomorrow", current_date_str="2026-11-30")
         self.assertEqual(res1["title"], "Fix security bug")
         self.assertEqual(res1["project"], "Security")
         self.assertEqual(res1["dueDate"], "2026-12-01")
 
-        res2 = main.heuristic_parse_task("Review next release for Engineering high priority", current_date_str="2026-11-30")
+        res2 = nlp_utils.heuristic_parse_task("Review next release for Engineering high priority", current_date_str="2026-11-30")
         self.assertEqual(res2["title"], "Review next release")
         self.assertEqual(res2["project"], "Engineering")
         self.assertEqual(res2["priority"], "high")
@@ -234,15 +236,15 @@ class MainApiTests(unittest.TestCase):
             {"id": "t1", "title": "Buy groceries and medicine", "status": "todo", "priority": "high", "project": "Personal", "dueDate": "2026-11-30"},
             {"id": "t2", "title": "Deploy Redis cache", "status": "todo", "priority": "urgent", "project": "Engineering", "dueDate": "2026-11-30"},
         ]
-        q_res = main.heuristic_assistant("What tasks are due today?", "2026-11-30", ["Engineering", "Personal"], tasks)
+        q_res = nlp_utils.heuristic_assistant("What tasks are due today?", "2026-11-30", ["Engineering", "Personal"], tasks)
         self.assertEqual(q_res["action"], "list_tasks")
         self.assertIn("2 due today", q_res["reply"])
 
-        c_res = main.heuristic_assistant("Mark grocery task as completed", "2026-11-30", ["Engineering", "Personal"], tasks)
+        c_res = nlp_utils.heuristic_assistant("Mark grocery task as completed", "2026-11-30", ["Engineering", "Personal"], tasks)
         self.assertEqual(c_res["action"], "complete_task")
         self.assertEqual(c_res["targetTaskId"], "t1")
 
-        d_res = main.heuristic_assistant("Delete Redis cache task", "2026-11-30", ["Engineering", "Personal"], tasks)
+        d_res = nlp_utils.heuristic_assistant("Delete Redis cache task", "2026-11-30", ["Engineering", "Personal"], tasks)
         self.assertEqual(d_res["action"], "delete_task")
         self.assertEqual(d_res["targetTaskId"], "t2")
 
@@ -250,23 +252,26 @@ class MainApiTests(unittest.TestCase):
         class FakeResp:
             def __init__(self, body):
                 self.body = body
+
             def read(self):
                 return self.body.encode("utf-8")
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *args):
                 return False
 
         malformed_gemini = json.dumps({"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
         with patch("urllib.request.urlopen", return_value=FakeResp(malformed_gemini)):
-            payload = main.AIAssistantRequest(
+            payload = AIAssistantRequest(
                 text="What tasks are due today?",
                 currentDate="2026-11-30",
                 existingProjects=["Engineering"],
                 tasks=[{"id": "t1", "title": "Deploy Redis", "status": "todo", "priority": "high", "project": "Engineering", "dueDate": "2026-11-30"}],
-                apiKey="fake-user-key"
+                apiKey="fake-user-key",
             )
-            res = main.ai_assistant(payload, current_user=None)
+            res = asyncio.run(ai_router.ai_assistant(payload, current_user=None))
         self.assertEqual(res.source, "heuristic")
         self.assertEqual(res.action, "list_tasks")
 
