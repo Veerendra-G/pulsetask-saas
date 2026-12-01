@@ -6,7 +6,7 @@ from typing import Optional
 import bcrypt
 import jwt
 from dotenv import load_dotenv
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Request, Response, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 env_path = Path(__file__).resolve().parent / ".env"
@@ -26,8 +26,28 @@ def _get_secret_key() -> str:
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
 RESET_TOKEN_EXPIRE_MINUTES = 15
+ACCESS_TOKEN_COOKIE_NAME = "pulsetask_access_token"
 
 security = HTTPBearer(auto_error=False)
+
+
+def set_auth_cookie(response: Response, token: str) -> None:
+    """Attach an HttpOnly session cookie to the response."""
+    is_prod = os.getenv("VERCEL") == "1" or os.getenv("ENV", "").lower() == "production"
+    response.set_cookie(
+        key=ACCESS_TOKEN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=is_prod,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        path="/",
+    )
+
+
+def clear_auth_cookie(response: Response) -> None:
+    """Clear the HttpOnly session cookie."""
+    response.delete_cookie(key=ACCESS_TOKEN_COOKIE_NAME, path="/")
 
 
 def validate_password_bytes(password: str) -> None:
@@ -97,11 +117,15 @@ def decode_access_token(token: str) -> Optional[dict]:
 
 def get_current_user_optional(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+    request: Request = None,
 ) -> Optional[dict]:
-    """Extract current user if Bearer token is provided; raise 401 if invalid, None if absent."""
-    if not credentials or not credentials.credentials:
+    """Extract current user from Bearer header or HttpOnly cookie; raise 401 if invalid, None if absent."""
+    raw_token = credentials.credentials if credentials and credentials.credentials else None
+    if not raw_token and request is not None:
+        raw_token = request.cookies.get(ACCESS_TOKEN_COOKIE_NAME)
+    if not raw_token:
         return None
-    payload = decode_access_token(credentials.credentials)
+    payload = decode_access_token(raw_token)
     if not payload or "sub" not in payload or payload.get("purpose", "access") != "access":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -117,13 +141,14 @@ def get_current_user_optional(
 
 def get_current_user_required(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+    request: Request = None,
 ) -> dict:
-    """Extract current user, raising HTTP 401 Unauthorized if not authenticated."""
-    user = get_current_user_optional(credentials)
+    """Require an authenticated user via Bearer token or HttpOnly cookie, otherwise raise 401."""
+    user = get_current_user_optional(credentials, request=request)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required. Please log in.",
+            detail="Authentication required. Please sign in.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user

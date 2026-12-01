@@ -7,16 +7,18 @@ import os
 import time
 import uuid
 from typing import Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
 
 from auth import (
+    clear_auth_cookie,
     create_access_token,
     create_reset_token,
     decode_access_token,
     get_current_user_required,
     hash_password,
+    set_auth_cookie,
     validate_password_bytes,
     verify_password,
 )
@@ -128,6 +130,7 @@ def _upsert_verified_oauth_user(
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(
     user_data: UserRegister,
+    response: Response,
     conn: Any = Depends(get_db),
     _: None = Depends(rate_limit("auth_register", max_requests=5, window_seconds=60)),
 ):
@@ -158,6 +161,7 @@ def register(
             conn.commit()
 
             token = create_access_token(user_id=user_row["id"], email=user_row["email"], name=user_row["name"])
+            set_auth_cookie(response, token)
             return {
                 "token": token,
                 "token_type": "bearer",
@@ -176,6 +180,7 @@ def register(
 @router.post("/login", response_model=AuthResponse)
 def login(
     creds: UserLogin,
+    response: Response,
     conn: Any = Depends(get_db),
     _: None = Depends(rate_limit("auth_login", max_requests=10, window_seconds=60)),
 ):
@@ -189,6 +194,7 @@ def login(
                 raise HTTPException(status_code=401, detail="Invalid email or password.")
 
             token = create_access_token(user_id=user_row["id"], email=user_row["email"], name=user_row["name"])
+            set_auth_cookie(response, token)
             return {
                 "token": token,
                 "token_type": "bearer",
@@ -296,26 +302,37 @@ def reset_password(
 
 
 @router.post("/social", response_model=AuthResponse)
-def social_auth(payload: SocialAuthRequest, conn: Any = Depends(get_db)):
+def social_auth(payload: SocialAuthRequest, response: Response, conn: Any = Depends(get_db)):
     provider = (payload.provider or "google").strip().lower()
-    return _upsert_verified_oauth_user(
+    auth_res = _upsert_verified_oauth_user(
         conn=conn,
         provider=provider,
         credential=payload.credential,
         clerk_session_id=payload.clerkSessionId,
         default_name_style="title",
     )
+    set_auth_cookie(response, auth_res["token"])
+    return auth_res
 
 
 @router.post("/google", response_model=AuthResponse)
-def google_auth(payload: GoogleAuthRequest, conn: Any = Depends(get_db)):
-    return _upsert_verified_oauth_user(
+def google_auth(payload: GoogleAuthRequest, response: Response, conn: Any = Depends(get_db)):
+    auth_res = _upsert_verified_oauth_user(
         conn=conn,
         provider="google",
         credential=payload.credential,
         clerk_session_id=payload.clerkSessionId,
         default_name_style="capitalize",
     )
+    set_auth_cookie(response, auth_res["token"])
+    return auth_res
+
+
+@router.post("/logout")
+def logout(response: Response):
+    """Clear the HttpOnly session cookie."""
+    clear_auth_cookie(response)
+    return {"success": True, "message": "Signed out successfully."}
 
 
 @router.get("/me", response_model=UserResponse)

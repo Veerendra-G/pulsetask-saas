@@ -60,7 +60,7 @@ app.add_middleware(
 @app.on_event("startup")
 def on_startup() -> None:
     global _DB_INITIALIZED
-    if os.getenv("SKIP_STARTUP_MIGRATIONS") == "1" or _DB_INITIALIZED:
+    if os.getenv("RUN_STARTUP_MIGRATIONS") != "1" or _DB_INITIALIZED:
         return
     init_db()
     _DB_INITIALIZED = True

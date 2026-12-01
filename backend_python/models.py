@@ -1,6 +1,21 @@
 from datetime import datetime
+import re
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_DUE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_due_date_value(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    s = v.strip()
+    if not s:
+        return None
+    if not _DUE_DATE_RE.match(s):
+        raise ValueError("dueDate must be formatted as YYYY-MM-DD")
+    datetime.strptime(s, "%Y-%m-%d")
+    return s
 
 
 class TaskBase(BaseModel):
@@ -17,6 +32,11 @@ class TaskBase(BaseModel):
     tags: Optional[List[str]] = Field(default_factory=list, max_length=20, description="List of task tags")
     userId: Optional[str] = Field(default=None, max_length=64, description="Owner user ID")
 
+    @field_validator("dueDate")
+    @classmethod
+    def check_due_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_due_date_value(v)
+
 
 class TaskCreate(TaskBase):
     id: Optional[str] = Field(default=None, max_length=64, description="Optional custom ID")
@@ -30,6 +50,11 @@ class TaskUpdate(BaseModel):
     project: Optional[str] = Field(default=None, max_length=64)
     dueDate: Optional[str] = Field(default=None, max_length=32)
     tags: Optional[List[str]] = Field(default=None, max_length=20)
+
+    @field_validator("dueDate")
+    @classmethod
+    def check_due_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_due_date_value(v)
 
 
 class TaskResponse(TaskBase):

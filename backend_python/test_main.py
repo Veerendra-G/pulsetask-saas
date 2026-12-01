@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials
 import jwt as pyjwt
 from psycopg2 import errors as pg_errors
@@ -99,35 +99,35 @@ class MainApiTests(unittest.TestCase):
     def test_register_validates_email_whitespace_and_multibyte_bytes(self):
         conn = FakeConn(FakeCursor())
         with self.assertRaises(HTTPException) as ctx:
-            auth_router.register(UserRegister(email="invalid-email", password="secret123", name="Test"), conn=conn)
+            auth_router.register(UserRegister(email="invalid-email", password="secret123", name="Test"), response=Response(), conn=conn)
         self.assertEqual(ctx.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as ctx2:
-            auth_router.register(UserRegister(email="a@example.com", password="      ", name="Test"), conn=conn)
+            auth_router.register(UserRegister(email="a@example.com", password="      ", name="Test"), response=Response(), conn=conn)
         self.assertEqual(ctx2.exception.status_code, 400)
 
         # 25 4-byte emojis = 25 chars (< 72 chars) but 100 UTF-8 bytes (> 72 bytes)
         multibyte_pw = "\U0001F600" * 25
         with self.assertRaises(HTTPException) as ctx3:
-            auth_router.register(UserRegister(email="a@example.com", password=multibyte_pw, name="Test"), conn=conn)
+            auth_router.register(UserRegister(email="a@example.com", password=multibyte_pw, name="Test"), response=Response(), conn=conn)
         self.assertEqual(ctx3.exception.status_code, 400)
 
     def test_register_duplicate_returns_409_and_hides_internal_errors(self):
         conn_dup = FakeConn(FakeCursor(fetchone_results=[None]))
         with self.assertRaises(HTTPException) as ctx:
-            auth_router.register(UserRegister(email="dup@example.com", password="password123", name="Dup"), conn=conn_dup)
+            auth_router.register(UserRegister(email="dup@example.com", password="password123", name="Dup"), response=Response(), conn=conn_dup)
         self.assertEqual(ctx.exception.status_code, 409)
 
         conn_err = FakeConn(FakeCursor(execute_side_effect=RuntimeError("sensitive sql details")))
         with self.assertRaises(HTTPException) as ctx_err:
-            auth_router.register(UserRegister(email="ok@example.com", password="password123", name="Ok"), conn=conn_err)
+            auth_router.register(UserRegister(email="ok@example.com", password="password123", name="Ok"), response=Response(), conn=conn_err)
         self.assertEqual(ctx_err.exception.status_code, 500)
         self.assertNotIn("sensitive sql details", ctx_err.exception.detail)
 
     def test_social_auth_rejects_unverified_raw_email_and_forged_jwt(self):
         conn = FakeConn(FakeCursor())
         with self.assertRaises(HTTPException) as ctx_raw:
-            auth_router.social_auth(SocialAuthRequest(provider="google", email="victim@example.com"), conn=conn)
+            auth_router.social_auth(SocialAuthRequest(provider="google", email="victim@example.com"), response=Response(), conn=conn)
         self.assertEqual(ctx_raw.exception.status_code, 401)
 
         forged_jwt = pyjwt.encode({"email": "victim@example.com"}, "wrong-secret", algorithm="HS256")
@@ -135,6 +135,7 @@ class MainApiTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as ctx_forged:
                 auth_router.social_auth(
                     SocialAuthRequest(provider="google", credential=forged_jwt, email="victim@example.com"),
+                    response=Response(),
                     conn=conn,
                 )
         self.assertEqual(ctx_forged.exception.status_code, 401)
@@ -362,6 +363,21 @@ class MainApiTests(unittest.TestCase):
         with patch.dict(os.environ, {"VERCEL": "1"}), patch.object(health_router, "_probe_db_sync", return_value=True):
             prod_health = asyncio.run(health_router.health_check())
         self.assertEqual(prod_health, {"status": "ok", "database": "connected"})
+
+    def test_due_date_validation_and_httponly_cookie_auth(self):
+        with self.assertRaises(ValidationError):
+            TaskCreate(title="Bad Date", dueDate="not-a-date")
+        valid = TaskCreate(title="Good Date", dueDate="2026-12-01")
+        self.assertEqual(valid.dueDate, "2026-12-01")
+
+        class FakeRequest:
+            def __init__(self, cookies):
+                self.cookies = cookies
+
+        tok = auth_mod.create_access_token("u-cookie", "cookie@example.com", "Cookie User")
+        user = auth_mod.get_current_user_required(None, request=FakeRequest({auth_mod.ACCESS_TOKEN_COOKIE_NAME: tok}))
+        self.assertEqual(user["id"], "u-cookie")
+        self.assertEqual(user["email"], "cookie@example.com")
 
 
 if __name__ == "__main__":

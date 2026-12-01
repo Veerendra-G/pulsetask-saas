@@ -31,23 +31,21 @@ A high-performance, modern SaaS task management web application built with **Rea
 
 You can launch this application directly in your browser with **zero installation or compiler requirements**:
 
-1. Right-click [index.html](file:///C:/Users/gandl/.gemini/antigravity/scratch/todo_saas_react/index.html).
-2. Select **Open with Google Chrome** (or Edge).
-3. The full interactive React SaaS platform will open immediately!
+1. Open `index.html` in your browser, or run the FastAPI backend locally.
 
 ---
 
-## 🛠️ Run with Node.js & Vite (Standard Dev Server)
-
-If you have Node.js installed:
+## 🛠️ Run Locally (FastAPI + Neon PostgreSQL)
 
 ```bash
-cd C:\Users\gandl\.gemini\antigravity\scratch\todo_saas_react
+# Install Python dependencies
+pip install -r requirements.txt
 
-# Install dependencies
-npm install
+# Run database schema setup
+python backend_python/migrate.py
 
-# Start Vite live development server
+# Start FastAPI server
+uvicorn backend_python.main:app --reload --port 8000
 npm run dev
 ```
 
