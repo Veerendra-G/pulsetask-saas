@@ -1,70 +1,123 @@
-import os
-import time
 import datetime
+import os
+from pathlib import Path
 from typing import Optional
+
 import bcrypt
 import jwt
+from dotenv import load_dotenv
 from fastapi import HTTPException, Security, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-SECRET_KEY = os.getenv("JWT_SECRET", "pulsetask-saas-enterprise-secret-key-2026")
+env_path = Path(__file__).resolve().parent / ".env"
+if env_path.exists():
+    load_dotenv(dotenv_path=env_path)
+else:
+    load_dotenv()
+
+SECRET_KEY = os.getenv("JWT_SECRET")
+if not SECRET_KEY:
+    raise RuntimeError("JWT_SECRET environment variable must be set.")
+
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_DAYS = 30
+ACCESS_TOKEN_EXPIRE_DAYS = 7
+RESET_TOKEN_EXPIRE_MINUTES = 15
 
 security = HTTPBearer(auto_error=False)
 
+
+def validate_password_bytes(password: str) -> None:
+    """Validate that a password is non-empty and fits within bcrypt's 72-byte limit."""
+    if not password or not password.strip() or len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 non-whitespace characters.")
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Password must be at most 72 bytes.")
+
+
 def hash_password(password: str) -> str:
-    """Hash a plaintext password using bcrypt with automatic salt"""
+    """Hash a plaintext password using bcrypt with automatic salt."""
+    pw_bytes = password.encode("utf-8")
+    if len(pw_bytes) > 72:
+        raise ValueError("Password exceeds bcrypt's 72-byte limit.")
     salt = bcrypt.gensalt()
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    return bcrypt.hashpw(pw_bytes, salt).decode("utf-8")
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a plaintext password against the stored bcrypt hash"""
+    """Verify a plaintext password against the stored bcrypt hash."""
     try:
-        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+        pw_bytes = plain_password.encode("utf-8")
+        if len(pw_bytes) > 72:
+            return False
+        return bcrypt.checkpw(pw_bytes, hashed_password.encode("utf-8"))
     except Exception:
         return False
 
+
 def create_access_token(user_id: str, email: str, name: Optional[str] = None) -> str:
-    """Generate a JWT access token expiring in 30 days"""
-    expire = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
+    """Generate a JWT access token."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    expire = now + datetime.timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
     payload = {
         "sub": user_id,
         "email": email,
         "name": name or "",
+        "purpose": "access",
         "exp": expire,
-        "iat": datetime.datetime.now(datetime.timezone.utc)
+        "iat": now,
     }
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
+
+def create_reset_token(user_id: str, email: str) -> str:
+    """Generate a short-lived (15 min) single-purpose password reset token."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    expire = now + datetime.timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES)
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "purpose": "reset",
+        "exp": expire,
+        "iat": now,
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
 def decode_access_token(token: str) -> Optional[dict]:
-    """Decode and validate a JWT access token"""
+    """Decode and validate a JWT token."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
     except Exception:
         return None
 
-def get_current_user_optional(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> Optional[dict]:
-    """Extract current user if Authorization: Bearer token is provided, otherwise None"""
+
+def get_current_user_optional(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+) -> Optional[dict]:
+    """Extract current user if a valid access Bearer token is provided, otherwise None."""
     if not credentials or not credentials.credentials:
         return None
     payload = decode_access_token(credentials.credentials)
     if not payload or "sub" not in payload:
         return None
+    if payload.get("purpose", "access") != "access":
+        return None
     return {
         "id": payload["sub"],
         "email": payload.get("email"),
-        "name": payload.get("name")
+        "name": payload.get("name"),
     }
 
-def get_current_user_required(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> dict:
-    """Extract current user, raising HTTP 401 Unauthorized if not authenticated"""
+
+def get_current_user_required(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+) -> dict:
+    """Extract current user, raising HTTP 401 Unauthorized if not authenticated."""
     user = get_current_user_optional(credentials)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required. Please log in.",
-            headers={"WWW-Authenticate": "Bearer"}
+            headers={"WWW-Authenticate": "Bearer"},
         )
     return user

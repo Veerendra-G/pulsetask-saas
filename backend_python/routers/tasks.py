@@ -1,7 +1,7 @@
 """Task CRUD router with ownership isolation and PostgreSQL persistence."""
 
 import json
-import time
+import uuid
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from psycopg2 import errors as pg_errors
@@ -25,7 +25,7 @@ def _verify_task_ownership(existing: dict, current_user: Optional[dict], action:
 
 
 @router.get("/tasks", response_model=List[TaskResponse])
-async def get_tasks(
+def get_tasks(
     current_user: Optional[dict] = Depends(get_current_user_optional),
     conn: Any = Depends(get_db),
 ):
@@ -44,7 +44,7 @@ async def get_tasks(
 
 
 @router.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
-async def create_task(
+def create_task(
     task: TaskCreate,
     current_user: Optional[dict] = Depends(get_current_user_optional),
     conn: Any = Depends(get_db),
@@ -56,7 +56,7 @@ async def create_task(
     if task.id is not None:
         validate_task_id(task.id)
 
-    task_id = task.id or f"task-{int(time.time() * 1000)}"
+    task_id = task.id or f"task-{uuid.uuid4().hex[:16]}"
     user_id = current_user["id"] if current_user else None
 
     try:
@@ -93,7 +93,7 @@ async def create_task(
 
 
 @router.put("/tasks/{task_id}", response_model=TaskResponse)
-async def update_task(
+def update_task(
     task_id: str,
     task: TaskUpdate,
     current_user: Optional[dict] = Depends(get_current_user_optional),
@@ -141,7 +141,7 @@ async def update_task(
 
 
 @router.delete("/tasks/{task_id}")
-async def delete_task(
+def delete_task(
     task_id: str,
     current_user: Optional[dict] = Depends(get_current_user_optional),
     conn: Any = Depends(get_db),
@@ -168,7 +168,7 @@ async def delete_task(
 
 
 @router.delete("/tasks-clear/completed")
-async def clear_completed_tasks(
+def clear_completed_tasks(
     current_user: Optional[dict] = Depends(get_current_user_optional),
     conn: Any = Depends(get_db),
 ):

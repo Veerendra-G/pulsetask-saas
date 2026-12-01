@@ -1,18 +1,30 @@
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
+import jwt as pyjwt
 from psycopg2 import errors as pg_errors
 from pydantic import ValidationError
 
+os.environ.setdefault("JWT_SECRET", "test-secret-for-unit-tests-only-32bytes")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import auth as auth_mod  # noqa: E402
 import main  # noqa: E402
-from models import AIAssistantRequest, TaskCreate, TaskUpdate, UserRegister  # noqa: E402
+from models import (  # noqa: E402
+    AIAssistantRequest,
+    ResetPasswordRequest,
+    SocialAuthRequest,
+    TaskCreate,
+    TaskUpdate,
+    UserRegister,
+)
 from routers import ai as ai_router, auth as auth_router, health as health_router, tasks as tasks_router  # noqa: E402
 from shared import db_utils, nlp_utils  # noqa: E402
 
@@ -84,41 +96,91 @@ class MainApiTests(unittest.TestCase):
         self.assertTrue(conn_err.rolled_back)
         self.assertTrue(conn_err.closed)
 
-    def test_register_validates_email_and_whitespace_password(self):
+    def test_register_validates_email_whitespace_and_multibyte_bytes(self):
         conn = FakeConn(FakeCursor())
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(auth_router.register(UserRegister(email="invalid-email", password="secret123", name="Test"), conn=conn))
+            auth_router.register(UserRegister(email="invalid-email", password="secret123", name="Test"), conn=conn)
         self.assertEqual(ctx.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as ctx2:
-            asyncio.run(auth_router.register(UserRegister(email="a@example.com", password="      ", name="Test"), conn=conn))
+            auth_router.register(UserRegister(email="a@example.com", password="      ", name="Test"), conn=conn)
         self.assertEqual(ctx2.exception.status_code, 400)
+
+        # 25 4-byte emojis = 25 chars (< 72 chars) but 100 UTF-8 bytes (> 72 bytes)
+        multibyte_pw = "\U0001F600" * 25
+        with self.assertRaises(HTTPException) as ctx3:
+            auth_router.register(UserRegister(email="a@example.com", password=multibyte_pw, name="Test"), conn=conn)
+        self.assertEqual(ctx3.exception.status_code, 400)
 
     def test_register_duplicate_returns_409_and_hides_internal_errors(self):
         conn_dup = FakeConn(FakeCursor(fetchone_results=[None]))
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(auth_router.register(UserRegister(email="dup@example.com", password="password123", name="Dup"), conn=conn_dup))
+            auth_router.register(UserRegister(email="dup@example.com", password="password123", name="Dup"), conn=conn_dup)
         self.assertEqual(ctx.exception.status_code, 409)
 
         conn_err = FakeConn(FakeCursor(execute_side_effect=RuntimeError("sensitive sql details")))
         with self.assertRaises(HTTPException) as ctx_err:
-            asyncio.run(auth_router.register(UserRegister(email="ok@example.com", password="password123", name="Ok"), conn=conn_err))
+            auth_router.register(UserRegister(email="ok@example.com", password="password123", name="Ok"), conn=conn_err)
         self.assertEqual(ctx_err.exception.status_code, 500)
         self.assertNotIn("sensitive sql details", ctx_err.exception.detail)
+
+    def test_social_auth_rejects_unverified_raw_email_and_forged_jwt(self):
+        conn = FakeConn(FakeCursor())
+        with self.assertRaises(HTTPException) as ctx_raw:
+            auth_router.social_auth(SocialAuthRequest(provider="google", email="victim@example.com"), conn=conn)
+        self.assertEqual(ctx_raw.exception.status_code, 401)
+
+        forged_jwt = pyjwt.encode({"email": "victim@example.com"}, "wrong-secret", algorithm="HS256")
+        with patch("shared.validators.verify_google_id_token", return_value=None):
+            with self.assertRaises(HTTPException) as ctx_forged:
+                auth_router.social_auth(
+                    SocialAuthRequest(provider="google", credential=forged_jwt, email="victim@example.com"),
+                    conn=conn,
+                )
+        self.assertEqual(ctx_forged.exception.status_code, 401)
+
+    def test_reset_password_requires_reset_purpose_token(self):
+        conn = FakeConn(FakeCursor(fetchone_results=[{"id": "u1"}]))
+        access_tok = auth_mod.create_access_token("u1", "user@example.com", "User")
+        with self.assertRaises(HTTPException) as ctx:
+            auth_router.reset_password(
+                ResetPasswordRequest(email="user@example.com", new_password="newpassword123", token=access_tok),
+                conn=conn,
+            )
+        self.assertEqual(ctx.exception.status_code, 401)
+
+        reset_tok = auth_mod.create_reset_token("u1", "user@example.com")
+        res = auth_router.reset_password(
+            ResetPasswordRequest(email="user@example.com", new_password="newpassword123", token=reset_tok),
+            conn=conn,
+        )
+        self.assertTrue(res["success"])
+        self.assertTrue(conn.committed)
+
+    def test_forged_and_reset_tokens_rejected_on_protected_routes(self):
+        forged = pyjwt.encode({"sub": "u1", "email": "a@example.com"}, "wrong-secret", algorithm="HS256")
+        with self.assertRaises(HTTPException) as ctx_forged:
+            auth_mod.get_current_user_required(HTTPAuthorizationCredentials(scheme="Bearer", credentials=forged))
+        self.assertEqual(ctx_forged.exception.status_code, 401)
+
+        reset_tok = auth_mod.create_reset_token("u1", "a@example.com")
+        with self.assertRaises(HTTPException) as ctx_reset:
+            auth_mod.get_current_user_required(HTTPAuthorizationCredentials(scheme="Bearer", credentials=reset_tok))
+        self.assertEqual(ctx_reset.exception.status_code, 401)
 
     def test_create_task_validation_and_unique_conflict(self):
         conn = FakeConn(FakeCursor())
         with self.assertRaises(HTTPException) as ctx_empty:
-            asyncio.run(tasks_router.create_task(TaskCreate(title="   "), current_user=None, conn=conn))
+            tasks_router.create_task(TaskCreate(title="   "), current_user=None, conn=conn)
         self.assertEqual(ctx_empty.exception.status_code, 400)
 
         with self.assertRaises(HTTPException) as ctx_bad_id:
-            asyncio.run(tasks_router.create_task(TaskCreate(title="Valid", id="bad id!"), current_user=None, conn=conn))
+            tasks_router.create_task(TaskCreate(title="Valid", id="bad id!"), current_user=None, conn=conn)
         self.assertEqual(ctx_bad_id.exception.status_code, 400)
 
         conn_dup = FakeConn(FakeCursor(execute_side_effect=pg_errors.UniqueViolation("duplicate key")))
         with self.assertRaises(HTTPException) as ctx_dup:
-            asyncio.run(tasks_router.create_task(TaskCreate(title="Valid", id="task-1"), current_user=None, conn=conn_dup))
+            tasks_router.create_task(TaskCreate(title="Valid", id="task-1"), current_user=None, conn=conn_dup)
         self.assertEqual(ctx_dup.exception.status_code, 409)
         self.assertTrue(conn_dup.rolled_back)
 
@@ -138,30 +200,26 @@ class MainApiTests(unittest.TestCase):
 
         conn_guest = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_unauth:
-            asyncio.run(tasks_router.update_task("task-owned", TaskUpdate(title="Hacked"), current_user=None, conn=conn_guest))
+            tasks_router.update_task("task-owned", TaskUpdate(title="Hacked"), current_user=None, conn=conn_guest)
         self.assertEqual(ctx_unauth.exception.status_code, 401)
 
         conn_other = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_forbid:
-            asyncio.run(
-                tasks_router.update_task(
-                    "task-owned",
-                    TaskUpdate(title="Hacked"),
-                    current_user={"id": "user-attacker"},
-                    conn=conn_other,
-                )
+            tasks_router.update_task(
+                "task-owned",
+                TaskUpdate(title="Hacked"),
+                current_user={"id": "user-attacker"},
+                conn=conn_other,
             )
         self.assertEqual(ctx_forbid.exception.status_code, 403)
 
         updated_row = {**owned_row, "title": "Updated"}
         conn_owner = FakeConn(FakeCursor(fetchone_results=[owned_row, updated_row]))
-        res = asyncio.run(
-            tasks_router.update_task(
-                "task-owned",
-                TaskUpdate(title="Updated"),
-                current_user={"id": "user-owner"},
-                conn=conn_owner,
-            )
+        res = tasks_router.update_task(
+            "task-owned",
+            TaskUpdate(title="Updated"),
+            current_user={"id": "user-owner"},
+            conn=conn_owner,
         )
         self.assertEqual(res["title"], "Updated")
         self.assertTrue(conn_owner.committed)
@@ -171,30 +229,30 @@ class MainApiTests(unittest.TestCase):
 
         conn_guest = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_unauth:
-            asyncio.run(tasks_router.delete_task("task-owned", current_user=None, conn=conn_guest))
+            tasks_router.delete_task("task-owned", current_user=None, conn=conn_guest)
         self.assertEqual(ctx_unauth.exception.status_code, 401)
 
         conn_other = FakeConn(FakeCursor(fetchone_results=[owned_row]))
         with self.assertRaises(HTTPException) as ctx_forbid:
-            asyncio.run(tasks_router.delete_task("task-owned", current_user={"id": "user-other"}, conn=conn_other))
+            tasks_router.delete_task("task-owned", current_user={"id": "user-other"}, conn=conn_other)
         self.assertEqual(ctx_forbid.exception.status_code, 403)
 
         conn_owner = FakeConn(FakeCursor(fetchone_results=[owned_row, {"id": "task-owned"}]))
-        res = asyncio.run(tasks_router.delete_task("task-owned", current_user={"id": "user-owner"}, conn=conn_owner))
+        res = tasks_router.delete_task("task-owned", current_user={"id": "user-owner"}, conn=conn_owner)
         self.assertTrue(res["success"])
         self.assertTrue(conn_owner.committed)
 
     def test_clear_completed_tasks_scopes_guest_to_null_user_id(self):
         cursor_guest = FakeCursor(rowcount=2)
         conn_guest = FakeConn(cursor_guest)
-        res_guest = asyncio.run(tasks_router.clear_completed_tasks(current_user=None, conn=conn_guest))
+        res_guest = tasks_router.clear_completed_tasks(current_user=None, conn=conn_guest)
         self.assertEqual(res_guest["deletedCount"], 2)
         query_guest, _ = cursor_guest.executed[0]
         self.assertIn("user_id IS NULL", query_guest)
 
         cursor_user = FakeCursor(rowcount=3)
         conn_user = FakeConn(cursor_user)
-        res_user = asyncio.run(tasks_router.clear_completed_tasks(current_user={"id": "user-1"}, conn=conn_user))
+        res_user = tasks_router.clear_completed_tasks(current_user={"id": "user-1"}, conn=conn_user)
         self.assertEqual(res_user["deletedCount"], 3)
         query_user, params_user = cursor_user.executed[0]
         self.assertIn("user_id = %s", query_user)

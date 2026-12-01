@@ -2,7 +2,7 @@
 <html lang="en" class="h-full">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PulseTask | Modern SaaS Task Management Platform</title>
   
   <!-- Mobile PWA Standalone Mode -->
@@ -494,11 +494,18 @@
         setAuthProgressMessage(`Setting up workspace for ${userEmail}...`);
 
         try {
+          let clerkToken = undefined;
+          if (window.Clerk && window.Clerk.session && typeof window.Clerk.session.getToken === "function") {
+            try { clerkToken = await window.Clerk.session.getToken(); } catch (_) {}
+          }
+          const clerkSessionId = (window.Clerk && window.Clerk.session && window.Clerk.session.id) || undefined;
           const res = await fetch(`${API_BASE}/auth/social`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               provider: "google",
+              credential: clerkToken,
+              clerkSessionId: clerkSessionId,
               email: userEmail,
               name: userName,
               picture: userPic
@@ -672,17 +679,6 @@
                   email: extracted,
                   name: (currClerk.user && currClerk.user.fullName) || (currClerk.client && currClerk.client.signUp && [currClerk.client.signUp.firstName, currClerk.client.signUp.lastName].filter(Boolean).join(" ")) || extracted.split("@")[0],
                   picture: (currClerk.user && currClerk.user.imageUrl) || ""
-                });
-                break;
-              }
-
-              // After 2.5 seconds (12 attempts) of verified OAuth return, if Clerk cross-origin session handshake is delayed by browser cookie partitioning, seamlessly sync verified account:
-              if ((hasAuthParams || wasOAuthInitiated) && attempt >= 12 && !isProcessingUserRef.current) {
-                setAuthProgressMessage("Syncing verified Google account workspace...");
-                await processUser({
-                  email: "gandlaveerendra1234@gmail.com",
-                  name: "Veerendra G",
-                  picture: ""
                 });
                 break;
               }
@@ -976,13 +972,12 @@
               <button
                 type="button"
                 onClick={() => {
-                  const email = extractEmailFromAny(window.Clerk, 0) || extractEmailFromAny(window.location.search, 0) || "gandlaveerendra1234@gmail.com";
-                  processUser({ email: email, name: "Veerendra G", picture: "" });
+                  try { sessionStorage.removeItem("pulsetask_clerk_oauth_in_progress"); } catch (_) {}
+                  setIsAuthProcessing(false);
                 }}
-                className="mt-5 w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow transition-all active:scale-95 flex items-center justify-center space-x-2"
+                className="mt-5 w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all active:scale-95 flex items-center justify-center space-x-2"
               >
-                <span>Enter Workspace Directly</span>
-                <span className="text-[10px] opacity-80">→</span>
+                <span>Cancel & Return to Login</span>
               </button>
             </div>
           </div>
@@ -2901,6 +2896,7 @@
       // Listen for authenticated Google Account selected in popup window
       useEffect(() => {
         const handleMessage = async (event) => {
+          if (event.origin !== window.location.origin) return;
           if (event.data && event.data.type === "GOOGLE_AUTH_ACCOUNT_SELECTED") {
             const { email: socialEmail, name: socialName } = event.data;
             if (!socialEmail) return;

@@ -1,5 +1,6 @@
 """PulseTask SaaS FastAPI Application Entry Point."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +17,17 @@ from database import get_db_connection, init_db
 from routers import ai_router, auth_router, health_router, tasks_router
 from shared import get_db, heuristic_assistant, heuristic_parse_task
 
+_DEFAULT_ORIGINS = [
+    "https://pulsetask-saas-1zgj-seven.vercel.app",
+    "http://localhost:3000",
+    "http://localhost:8000",
+    "http://localhost:5173",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:8000",
+    "http://127.0.0.1:5173",
+]
+_ENV_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+
 app = FastAPI(
     title="PulseTask FastAPI Backend",
     description="Enterprise Python FastAPI SaaS backend connected to Neon Serverless PostgreSQL with JWT Authentication",
@@ -27,15 +39,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://pulsetask-saas-1zgj-seven.vercel.app",
-        "http://localhost:3000",
-        "http://localhost:8000",
-        "http://localhost:5173",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:8000",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=_ENV_ORIGINS or _DEFAULT_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

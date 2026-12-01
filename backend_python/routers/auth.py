@@ -1,6 +1,8 @@
-"""Authentication router: registration, login, password reset, and OAuth sync."""
+"""Authentication router: registration, login, password reset, and verified OAuth sync."""
 
+import os
 import time
+import uuid
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from psycopg2 import errors as pg_errors
@@ -8,9 +10,11 @@ from psycopg2.extras import RealDictCursor
 
 from auth import (
     create_access_token,
+    create_reset_token,
     decode_access_token,
     get_current_user_required,
     hash_password,
+    validate_password_bytes,
     verify_password,
 )
 from models import (
@@ -24,36 +28,40 @@ from models import (
     UserResponse,
 )
 from shared import (
-    decode_jwt_payload_unverified,
     get_db,
     row_to_user_dict,
     validate_email_format,
+    verify_clerk_session,
+    verify_google_id_token,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-def _upsert_oauth_user(
+def _upsert_verified_oauth_user(
     conn: Any,
     provider: str,
-    email_raw: str,
-    name_raw: str,
-    picture: Optional[str],
     credential: Optional[str],
+    clerk_session_id: Optional[str],
     default_name_style: str = "title",
 ) -> dict:
-    """Shared OAuth user lookup/creation helper used by social and Google endpoints."""
-    email = (email_raw or "").strip().lower()
-    name = (name_raw or "").strip()
+    """Verify OAuth token/session server-side and upsert user in PostgreSQL."""
+    verified = None
+    clerk_secret = os.getenv("CLERK_SECRET_KEY")
+    if clerk_session_id and clerk_secret:
+        verified = verify_clerk_session(clerk_session_id, clerk_secret)
+    if not verified and credential:
+        verified = verify_google_id_token(credential)
 
-    if credential and provider == "google":
-        token_info = decode_jwt_payload_unverified(credential)
-        if token_info:
-            email = token_info.get("email", email).strip().lower()
-            name = token_info.get("name", token_info.get("given_name", name)).strip()
-            picture = token_info.get("picture", picture)
+    if not verified or not verified.get("email"):
+        raise HTTPException(
+            status_code=401,
+            detail="OAuth verification failed. A valid Clerk session or Google ID token is required.",
+        )
 
-    email = validate_email_format(email)
+    email = validate_email_format(verified["email"])
+    name = (verified.get("name") or "").strip()
+    picture = verified.get("picture")
     if not name:
         raw_prefix = email.split("@")[0]
         name = (
@@ -68,7 +76,7 @@ def _upsert_oauth_user(
             user_row = cur.fetchone()
 
             if not user_row:
-                user_id = f"user-{provider}-{int(time.time() * 1000)}"
+                user_id = f"user-{provider}-{uuid.uuid4().hex[:16]}"
                 dummy_hash = f"{provider}_oauth_{int(time.time())}"
                 cur.execute(
                     """
@@ -108,12 +116,11 @@ def _upsert_oauth_user(
 
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserRegister, conn: Any = Depends(get_db)):
+def register(user_data: UserRegister, conn: Any = Depends(get_db)):
     email = validate_email_format(user_data.email)
-    if not user_data.password.strip() or len(user_data.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 non-whitespace characters.")
+    validate_password_bytes(user_data.password)
 
-    user_id = f"user-{int(time.time() * 1000)}"
+    user_id = f"user-{uuid.uuid4().hex[:16]}"
     hashed = hash_password(user_data.password)
     name = (user_data.name or email.split("@")[0]).strip()
 
@@ -153,7 +160,7 @@ async def register(user_data: UserRegister, conn: Any = Depends(get_db)):
 
 
 @router.post("/login", response_model=AuthResponse)
-async def login(creds: UserLogin, conn: Any = Depends(get_db)):
+def login(creds: UserLogin, conn: Any = Depends(get_db)):
     email = validate_email_format(creds.email)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -176,12 +183,14 @@ async def login(creds: UserLogin, conn: Any = Depends(get_db)):
 
 
 @router.post("/forgot-password")
-async def forgot_password(payload: ForgotPasswordRequest, conn: Any = Depends(get_db)):
+def forgot_password(payload: ForgotPasswordRequest, conn: Any = Depends(get_db)):
     email = validate_email_format(payload.email)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT id, email, name FROM users WHERE email = %s;", (email,))
-            _ = cur.fetchone()
+            cur.execute("SELECT id, email FROM users WHERE email = %s;", (email,))
+            user_row = cur.fetchone()
+            if user_row:
+                _ = create_reset_token(user_id=user_row["id"], email=user_row["email"])
     except Exception:
         pass
 
@@ -193,19 +202,21 @@ async def forgot_password(payload: ForgotPasswordRequest, conn: Any = Depends(ge
 
 
 @router.post("/reset-password")
-async def reset_password(payload: ResetPasswordRequest, conn: Any = Depends(get_db)):
+def reset_password(payload: ResetPasswordRequest, conn: Any = Depends(get_db)):
     email = validate_email_format(payload.email)
     if not payload.token:
         raise HTTPException(status_code=400, detail="A valid password reset token is required.")
     token_data = decode_access_token(payload.token)
-    if not token_data or (token_data.get("email") or "").lower() != email:
+    if (
+        not token_data
+        or token_data.get("purpose") != "reset"
+        or (token_data.get("email") or "").lower() != email
+    ):
         raise HTTPException(status_code=401, detail="Invalid or expired password reset token.")
 
-    new_pwd = payload.new_password
-    if not new_pwd.strip() or len(new_pwd) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 non-whitespace characters.")
+    validate_password_bytes(payload.new_password)
+    new_hash = hash_password(payload.new_password)
 
-    new_hash = hash_password(new_pwd)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id FROM users WHERE email = %s;", (email,))
@@ -222,34 +233,30 @@ async def reset_password(payload: ResetPasswordRequest, conn: Any = Depends(get_
 
 
 @router.post("/social", response_model=AuthResponse)
-async def social_auth(payload: SocialAuthRequest, conn: Any = Depends(get_db)):
+def social_auth(payload: SocialAuthRequest, conn: Any = Depends(get_db)):
     provider = (payload.provider or "google").strip().lower()
-    return _upsert_oauth_user(
+    return _upsert_verified_oauth_user(
         conn=conn,
         provider=provider,
-        email_raw=payload.email or "",
-        name_raw=payload.name or "",
-        picture=payload.picture,
         credential=payload.credential,
+        clerk_session_id=payload.clerkSessionId,
         default_name_style="title",
     )
 
 
 @router.post("/google", response_model=AuthResponse)
-async def google_auth(payload: GoogleAuthRequest, conn: Any = Depends(get_db)):
-    return _upsert_oauth_user(
+def google_auth(payload: GoogleAuthRequest, conn: Any = Depends(get_db)):
+    return _upsert_verified_oauth_user(
         conn=conn,
         provider="google",
-        email_raw=payload.email or "",
-        name_raw=payload.name or "",
-        picture=payload.picture,
         credential=payload.credential,
+        clerk_session_id=payload.clerkSessionId,
         default_name_style="capitalize",
     )
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_current_user_profile(
+def get_current_user_profile(
     current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
 ):

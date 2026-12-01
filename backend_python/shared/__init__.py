@@ -6,7 +6,8 @@ from .validators import (
     ALLOWED_TASK_UPDATE_FIELDS,
     validate_email_format,
     validate_task_id,
-    decode_jwt_payload_unverified,
+    verify_google_id_token,
+    verify_clerk_session,
 )
 from .db_utils import (
     get_db,
@@ -27,7 +28,8 @@ __all__ = [
     "ALLOWED_TASK_UPDATE_FIELDS",
     "validate_email_format",
     "validate_task_id",
-    "decode_jwt_payload_unverified",
+    "verify_google_id_token",
+    "verify_clerk_session",
     "get_db",
     "row_to_task_dict",
     "row_to_user_dict",
