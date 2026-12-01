@@ -1,5 +1,7 @@
 """Async AI router for voice task parsing and authenticated two-way personal assistant."""
 
+import asyncio
+import logging
 import os
 from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,16 +20,28 @@ from shared import (
     get_db,
     heuristic_assistant,
     heuristic_parse_task,
+    rate_limit,
     row_to_task_dict,
 )
 
+logger = logging.getLogger("pulsetask.ai")
 router = APIRouter(prefix="/ai", tags=["AI"])
+
+
+def _fetch_user_tasks_sync(conn: Any, user_id: str) -> List[dict]:
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 50;",
+            (user_id,),
+        )
+        return [row_to_task_dict(row) for row in cur.fetchall()]
 
 
 @router.post("/parse-task", response_model=AIParseTaskResponse)
 async def ai_parse_task(
     payload: AIParseTaskRequest,
     current_user: dict = Depends(get_current_user_required),
+    _: None = Depends(rate_limit("ai_parse_task", max_requests=20, window_seconds=60)),
 ):
     text = payload.text.strip()
     if not text:
@@ -58,21 +72,18 @@ async def ai_assistant(
     payload: AIAssistantRequest,
     current_user: dict = Depends(get_current_user_required),
     conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("ai_assistant", max_requests=20, window_seconds=60)),
 ):
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Spoken instruction text is required.")
 
-    # Load authoritative tasks from the database for the authenticated user
+    # Load authoritative tasks from the database for the authenticated user without blocking event loop
     db_tasks: List[dict] = []
     try:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(
-                "SELECT * FROM tasks WHERE user_id = %s ORDER BY created_at DESC LIMIT 50;",
-                (current_user["id"],),
-            )
-            db_tasks = [row_to_task_dict(row) for row in cur.fetchall()]
-    except Exception:
+        db_tasks = await asyncio.to_thread(_fetch_user_tasks_sync, conn, current_user["id"])
+    except Exception as exc:
+        logger.warning("Failed to fetch user tasks for AI assistant: %s", exc)
         db_tasks = []
 
     tasks = db_tasks if db_tasks else (payload.tasks or [])

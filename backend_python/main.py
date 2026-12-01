@@ -1,5 +1,6 @@
 """PulseTask SaaS FastAPI Application Entry Point."""
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -13,9 +14,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from database import get_db_connection, init_db
+from database import init_db
 from routers import ai_router, auth_router, health_router, tasks_router
-from shared import get_db, heuristic_assistant, heuristic_parse_task
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+
+_IS_PROD = os.getenv("VERCEL") == "1" or os.getenv("ENV", "").lower() == "production"
+_DOCS_ENABLED = (not _IS_PROD) or os.getenv("ENABLE_DOCS") == "1"
+_DB_INITIALIZED = False
 
 _DEFAULT_ORIGINS = [
     "https://pulsetask-saas-1zgj-seven.vercel.app",
@@ -27,6 +36,7 @@ _DEFAULT_ORIGINS = [
     "http://127.0.0.1:5173",
 ]
 _ENV_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+_CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX") or r"^https://pulsetask-saas-[a-z0-9-]+\.vercel\.app$"
 
 app = FastAPI(
     title="PulseTask FastAPI Backend",
@@ -40,6 +50,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ENV_ORIGINS or _DEFAULT_ORIGINS,
+    allow_origin_regex=_CORS_ORIGIN_REGEX,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -48,24 +59,34 @@ app.add_middleware(
 
 @app.on_event("startup")
 def on_startup() -> None:
+    global _DB_INITIALIZED
+    if os.getenv("SKIP_STARTUP_MIGRATIONS") == "1" or _DB_INITIALIZED:
+        return
     init_db()
+    _DB_INITIALIZED = True
 
 
 @app.get("/openapi.json", include_in_schema=False)
 @app.get("/api/openapi.json", include_in_schema=False)
 async def get_open_api_endpoint():
+    if not _DOCS_ENABLED:
+        raise HTTPException(status_code=404, detail="Not Found")
     return JSONResponse(app.openapi())
 
 
 @app.get("/docs", include_in_schema=False)
 @app.get("/api/docs", include_in_schema=False)
 async def swagger_ui():
+    if not _DOCS_ENABLED:
+        raise HTTPException(status_code=404, detail="Not Found")
     return get_swagger_ui_html(openapi_url="/api/openapi.json", title="PulseTask API Docs")
 
 
 @app.get("/redoc", include_in_schema=False)
 @app.get("/api/redoc", include_in_schema=False)
 async def redoc_ui():
+    if not _DOCS_ENABLED:
+        raise HTTPException(status_code=404, detail="Not Found")
     return get_redoc_html(openapi_url="/api/openapi.json", title="PulseTask API ReDoc")
 
 

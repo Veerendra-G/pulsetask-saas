@@ -1,5 +1,8 @@
 """Authentication router: registration, login, password reset, and verified OAuth sync."""
 
+from datetime import datetime, timedelta, timezone
+import hashlib
+import logging
 import os
 import time
 import uuid
@@ -29,13 +32,20 @@ from models import (
 )
 from shared import (
     get_db,
+    rate_limit,
     row_to_user_dict,
+    send_password_reset_email,
     validate_email_format,
     verify_clerk_session,
     verify_google_id_token,
 )
 
+logger = logging.getLogger("pulsetask.auth")
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+def _hash_reset_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 def _upsert_verified_oauth_user(
@@ -116,7 +126,11 @@ def _upsert_verified_oauth_user(
 
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register(user_data: UserRegister, conn: Any = Depends(get_db)):
+def register(
+    user_data: UserRegister,
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("auth_register", max_requests=5, window_seconds=60)),
+):
     email = validate_email_format(user_data.email)
     validate_password_bytes(user_data.password)
 
@@ -160,7 +174,11 @@ def register(user_data: UserRegister, conn: Any = Depends(get_db)):
 
 
 @router.post("/login", response_model=AuthResponse)
-def login(creds: UserLogin, conn: Any = Depends(get_db)):
+def login(
+    creds: UserLogin,
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("auth_login", max_requests=10, window_seconds=60)),
+):
     email = validate_email_format(creds.email)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -183,16 +201,35 @@ def login(creds: UserLogin, conn: Any = Depends(get_db)):
 
 
 @router.post("/forgot-password")
-def forgot_password(payload: ForgotPasswordRequest, conn: Any = Depends(get_db)):
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("auth_forgot_password", max_requests=5, window_seconds=60)),
+):
     email = validate_email_format(payload.email)
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id, email FROM users WHERE email = %s;", (email,))
             user_row = cur.fetchone()
             if user_row:
-                _ = create_reset_token(user_id=user_row["id"], email=user_row["email"])
-    except Exception:
-        pass
+                reset_token = create_reset_token(user_id=user_row["id"], email=user_row["email"])
+                token_hash = _hash_reset_token(reset_token)
+                expires_at = datetime.now(timezone.utc) + timedelta(minutes=20)
+                cur.execute(
+                    """
+                    INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+                    VALUES (%s, %s, %s, %s);
+                    """,
+                    (f"rst-{uuid.uuid4().hex[:16]}", user_row["id"], token_hash, expires_at),
+                )
+                conn.commit()
+                send_password_reset_email(user_row["email"], reset_token)
+    except Exception as exc:
+        logger.warning("Forgot-password processing warning for %s: %s", email, exc)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
 
     return {
         "success": True,
@@ -202,7 +239,11 @@ def forgot_password(payload: ForgotPasswordRequest, conn: Any = Depends(get_db))
 
 
 @router.post("/reset-password")
-def reset_password(payload: ResetPasswordRequest, conn: Any = Depends(get_db)):
+def reset_password(
+    payload: ResetPasswordRequest,
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("auth_reset_password", max_requests=5, window_seconds=60)),
+):
     email = validate_email_format(payload.email)
     if not payload.token:
         raise HTTPException(status_code=400, detail="A valid password reset token is required.")
@@ -216,18 +257,40 @@ def reset_password(payload: ResetPasswordRequest, conn: Any = Depends(get_db)):
 
     validate_password_bytes(payload.new_password)
     new_hash = hash_password(payload.new_password)
+    token_hash = _hash_reset_token(payload.token)
 
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id FROM users WHERE email = %s;", (email,))
-            if not cur.fetchone():
+            user_row = cur.fetchone()
+            if not user_row:
                 raise HTTPException(status_code=404, detail="No account found with this email address.")
-            cur.execute("UPDATE users SET password_hash = %s WHERE email = %s;", (new_hash, email))
+
+            cur.execute(
+                """
+                SELECT id FROM password_reset_tokens
+                WHERE token_hash = %s
+                  AND user_id = %s
+                  AND used_at IS NULL
+                  AND expires_at > CURRENT_TIMESTAMP;
+                """,
+                (token_hash, user_row["id"]),
+            )
+            reset_row = cur.fetchone()
+            if not reset_row:
+                raise HTTPException(status_code=401, detail="Invalid, expired, or already used password reset token.")
+
+            cur.execute("UPDATE users SET password_hash = %s WHERE id = %s;", (new_hash, user_row["id"]))
+            cur.execute(
+                "UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = %s;",
+                (reset_row["id"],),
+            )
             conn.commit()
         return {"success": True, "message": "Password updated successfully! You can now sign in with your new password."}
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
+        logger.warning("Reset-password failed for %s: %s", email, exc)
         conn.rollback()
         raise HTTPException(status_code=500, detail="Failed to reset password.")
 

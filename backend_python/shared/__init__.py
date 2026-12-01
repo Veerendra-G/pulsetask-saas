@@ -21,6 +21,8 @@ from .nlp_utils import (
     call_gemini_parse_task_async,
     call_gemini_assistant_async,
 )
+from .rate_limit import rate_limit, rate_limiter
+from .email_utils import send_password_reset_email
 
 __all__ = [
     "EMAIL_REGEX",
@@ -38,4 +40,7 @@ __all__ = [
     "find_best_matching_task",
     "call_gemini_parse_task_async",
     "call_gemini_assistant_async",
+    "rate_limit",
+    "rate_limiter",
+    "send_password_reset_email",
 ]

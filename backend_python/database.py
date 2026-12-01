@@ -1,7 +1,10 @@
+import logging
 import os
 from pathlib import Path
 import psycopg2
 from dotenv import load_dotenv
+
+logger = logging.getLogger("pulsetask.database")
 
 # Explicitly load .env from current directory or parent directory
 env_path = Path(__file__).resolve().parent / ".env"
@@ -52,8 +55,19 @@ def init_db():
             cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(512);")
             cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS provider VARCHAR(32) DEFAULT 'local';")
             cur.execute("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                    id VARCHAR(64) PRIMARY KEY,
+                    user_id VARCHAR(64) NOT NULL,
+                    token_hash VARCHAR(128) NOT NULL,
+                    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    used_at TIMESTAMP WITH TIME ZONE,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash);")
         conn.commit()
         conn.close()
-        print(" Connected to Neon PostgreSQL & verified tables (users, tasks)!")
+        logger.info("Connected to Neon PostgreSQL & verified tables (users, tasks, password_reset_tokens).")
     except Exception as e:
-        print(f" Warning: Could not initialize Neon database: {e}")
+        logger.warning("Could not initialize Neon database: %s", e)

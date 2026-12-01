@@ -79,7 +79,7 @@ class MainApiTests(unittest.TestCase):
     def test_get_db_closes_on_success_and_rolls_back_on_error(self):
         conn_ok = FakeConn(FakeCursor())
         with patch.object(db_utils, "get_db_connection", return_value=conn_ok):
-            gen = main.get_db()
+            gen = db_utils.get_db()
             yielded = next(gen)
             self.assertIs(yielded, conn_ok)
             with self.assertRaises(StopIteration):
@@ -89,7 +89,7 @@ class MainApiTests(unittest.TestCase):
 
         conn_err = FakeConn(FakeCursor())
         with patch.object(db_utils, "get_db_connection", return_value=conn_err):
-            gen = main.get_db()
+            gen = db_utils.get_db()
             next(gen)
             with self.assertRaises(RuntimeError):
                 gen.throw(RuntimeError("boom"))
@@ -149,13 +149,23 @@ class MainApiTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.status_code, 401)
 
+        conn_valid = FakeConn(FakeCursor(fetchone_results=[{"id": "u1"}, {"id": "rst-1"}]))
         reset_tok = auth_mod.create_reset_token("u1", "user@example.com")
         res = auth_router.reset_password(
             ResetPasswordRequest(email="user@example.com", new_password="newpassword123", token=reset_tok),
-            conn=conn,
+            conn=conn_valid,
         )
         self.assertTrue(res["success"])
-        self.assertTrue(conn.committed)
+        self.assertTrue(conn_valid.committed)
+
+        # Used or missing DB token record must be rejected
+        conn_used = FakeConn(FakeCursor(fetchone_results=[{"id": "u1"}, None]))
+        with self.assertRaises(HTTPException) as ctx_used:
+            auth_router.reset_password(
+                ResetPasswordRequest(email="user@example.com", new_password="newpassword123", token=reset_tok),
+                conn=conn_used,
+            )
+        self.assertEqual(ctx_used.exception.status_code, 401)
 
     def test_forged_and_reset_tokens_rejected_on_protected_routes(self):
         forged = pyjwt.encode({"sub": "u1", "email": "a@example.com"}, "wrong-secret", algorithm="HS256")
@@ -338,6 +348,20 @@ class MainApiTests(unittest.TestCase):
             res = asyncio.run(ai_router.ai_assistant(payload, current_user={"id": "user-1"}, conn=conn))
         self.assertEqual(res.source, "heuristic")
         self.assertEqual(res.action, "list_tasks")
+
+    def test_rate_limiter_and_prod_health(self):
+        from shared.rate_limit import SlidingWindowRateLimiter
+
+        limiter = SlidingWindowRateLimiter()
+        limiter.check("login:1.2.3.4", max_requests=2, window_seconds=60)
+        limiter.check("login:1.2.3.4", max_requests=2, window_seconds=60)
+        with self.assertRaises(HTTPException) as ctx_429:
+            limiter.check("login:1.2.3.4", max_requests=2, window_seconds=60)
+        self.assertEqual(ctx_429.exception.status_code, 429)
+
+        with patch.dict(os.environ, {"VERCEL": "1"}), patch.object(health_router, "_probe_db_sync", return_value=True):
+            prod_health = asyncio.run(health_router.health_check())
+        self.assertEqual(prod_health, {"status": "ok", "database": "connected"})
 
 
 if __name__ == "__main__":

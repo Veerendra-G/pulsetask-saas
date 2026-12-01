@@ -29,11 +29,15 @@ def _probe_db_sync() -> bool:
 async def health_check():
     """Return service and Neon PostgreSQL database health status."""
     db_ok = await asyncio.to_thread(_probe_db_sync)
-    return {
+    is_prod = os.getenv("VERCEL") == "1" or os.getenv("ENV", "").lower() == "production"
+    payload = {
         "status": "ok" if db_ok else "degraded",
-        "service": "PulseTask FastAPI Backend",
-        "version": "2.0.0",
-        "runtime": "Python 3.12",
-        "database": "Neon PostgreSQL connected" if db_ok else "Neon PostgreSQL unavailable",
-        "auth": "JWT + bcrypt enabled" if os.getenv("JWT_SECRET") else "JWT_SECRET not configured",
+        "database": "connected" if db_ok else "unavailable",
     }
+    if not is_prod:
+        payload.update({
+            "service": "PulseTask FastAPI Backend",
+            "version": "2.0.0",
+            "auth": "JWT + bcrypt enabled" if os.getenv("JWT_SECRET") else "JWT_SECRET not configured",
+        })
+    return payload

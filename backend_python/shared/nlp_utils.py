@@ -13,7 +13,7 @@ from models import AIParseTaskResponse, AIAssistantResponse, AssistantMessage
 from .validators import ALLOWED_TASK_UPDATE_FIELDS
 
 logger = logging.getLogger("pulsetask.ai")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 
 def heuristic_parse_task(
