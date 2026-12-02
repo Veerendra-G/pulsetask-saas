@@ -2183,11 +2183,19 @@
     }
 
     function VoiceAssistantSession({ onClose, onSaveTask, onUpdateTask, onDeleteTask, tasks = [], projects = [], geminiApiKey, getAuthHeaders, onOpenSettings }) {
-      const [status, setStatus] = useState("idle"); // 'idle' | 'listening' | 'thinking' | 'speaking'
+      const [status, setStatus] = useState("idle"); // 'idle' | 'listening' | 'thinking' | 'speaking' | 'confirming' | 'error'
+      const [thinkingStage, setThinkingStage] = useState("Processing your instruction...");
       const [interimText, setInterimText] = useState("");
       const [inputText, setInputText] = useState("");
       const [voiceEnabled, setVoiceEnabled] = useState(true);
       const [handsFree, setHandsFree] = useState(true);
+      const [speechLang, setSpeechLang] = useState(() => localStorage.getItem("pulsetask_voice_lang") || "en-US");
+      const [speechRate, setSpeechRate] = useState(() => parseFloat(localStorage.getItem("pulsetask_voice_rate") || "1.04"));
+      const [selectedVoiceURI, setSelectedVoiceURI] = useState(() => localStorage.getItem("pulsetask_voice_uri") || "");
+      const [availableVoices, setAvailableVoices] = useState([]);
+      const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+      const [micConsent, setMicConsent] = useState(() => localStorage.getItem("pulsetask_mic_consent") || "prompt"); // 'prompt' | 'granted' | 'denied'
+      const [pendingAction, setPendingAction] = useState(null);
       const [error, setError] = useState(null);
       const [messages, setMessages] = useState(() => {
         const openCount = tasks.filter(t => t.status !== "completed").length;
@@ -2204,30 +2212,45 @@
 
       const recognitionRef = useRef(null);
       const silenceTimerRef = useRef(null);
+      const restartTimerRef = useRef(null);
       const pendingUtteranceRef = useRef("");
       const messagesEndRef = useRef(null);
       const handsFreeRef = useRef(handsFree);
       const voiceEnabledRef = useRef(voiceEnabled);
+      const speechLangRef = useRef(speechLang);
+      const speechRateRef = useRef(speechRate);
+      const selectedVoiceURIRef = useRef(selectedVoiceURI);
+      const micConsentRef = useRef(micConsent);
       const isMountedRef = useRef(true);
       const isProcessingRef = useRef(false);
+      const isListeningActiveRef = useRef(false);
       const tasksRef = useRef(tasks);
       const messagesRef = useRef(messages);
       const statusRef = useRef(status);
       const utteranceRef = useRef(null);
       const voicesRef = useRef([]);
       const handleInstructionRef = useRef(null);
-      const pendingDeleteRef = useRef(null);
+      const pendingActionRef = useRef(null);
 
       useEffect(() => { handsFreeRef.current = handsFree; }, [handsFree]);
       useEffect(() => { voiceEnabledRef.current = voiceEnabled; }, [voiceEnabled]);
+      useEffect(() => { speechLangRef.current = speechLang; localStorage.setItem("pulsetask_voice_lang", speechLang); if (recognitionRef.current) recognitionRef.current.lang = speechLang; }, [speechLang]);
+      useEffect(() => { speechRateRef.current = speechRate; localStorage.setItem("pulsetask_voice_rate", String(speechRate)); }, [speechRate]);
+      useEffect(() => { selectedVoiceURIRef.current = selectedVoiceURI; localStorage.setItem("pulsetask_voice_uri", selectedVoiceURI); }, [selectedVoiceURI]);
+      useEffect(() => { micConsentRef.current = micConsent; }, [micConsent]);
       useEffect(() => { tasksRef.current = tasks; }, [tasks]);
       useEffect(() => { messagesRef.current = messages; }, [messages]);
       useEffect(() => { statusRef.current = status; }, [status]);
+      useEffect(() => { pendingActionRef.current = pendingAction; }, [pendingAction]);
 
       useEffect(() => {
         if (!window.speechSynthesis) return;
         const loadVoices = () => {
-          try { voicesRef.current = window.speechSynthesis.getVoices() || []; } catch (_) {}
+          try {
+            const list = window.speechSynthesis.getVoices() || [];
+            voicesRef.current = list;
+            if (isMountedRef.current) setAvailableVoices(list);
+          } catch (_) {}
         };
         loadVoices();
         window.speechSynthesis.onvoiceschanged = loadVoices;
@@ -2246,15 +2269,18 @@
         if (window.speechSynthesis) {
           try { window.speechSynthesis.cancel(); } catch (_) {}
         }
+        utteranceRef.current = null;
       };
 
       const startListening = () => {
-        if (!recognitionRef.current || !isMountedRef.current) return;
+        if (!recognitionRef.current || !isMountedRef.current || micConsentRef.current !== "granted") return;
+        if (isListeningActiveRef.current) return;
         stopSpeaking();
         pendingUtteranceRef.current = "";
         setInterimText("");
         setError(null);
         try {
+          recognitionRef.current.lang = speechLangRef.current;
           recognitionRef.current.start();
         } catch (_) {
           // Already started
@@ -2266,6 +2292,11 @@
           clearTimeout(silenceTimerRef.current);
           silenceTimerRef.current = null;
         }
+        if (restartTimerRef.current) {
+          clearTimeout(restartTimerRef.current);
+          restartTimerRef.current = null;
+        }
+        isListeningActiveRef.current = false;
         if (recognitionRef.current) {
           try { recognitionRef.current.stop(); } catch (_) {}
         }
@@ -2274,10 +2305,10 @@
       const speakText = (textToSpeak, resumeAfter = true) => {
         if (!isMountedRef.current) return;
         if (!voiceEnabledRef.current || !window.speechSynthesis) {
-          if (resumeAfter && handsFreeRef.current) {
-            setTimeout(() => startListening(), 250);
+          if (resumeAfter && handsFreeRef.current && micConsentRef.current === "granted") {
+            restartTimerRef.current = setTimeout(() => startListening(), 250);
           } else {
-            setStatus("idle");
+            setStatus(pendingActionRef.current ? "confirming" : "idle");
           }
           return;
         }
@@ -2289,34 +2320,105 @@
         try {
           const utter = new SpeechSynthesisUtterance(textToSpeak);
           utteranceRef.current = utter;
-          utter.rate = 1.04;
+          utter.lang = speechLangRef.current;
+          utter.rate = Math.min(1.5, Math.max(0.75, speechRateRef.current || 1.04));
           utter.pitch = 1.0;
           const voices = voicesRef.current.length ? voicesRef.current : (window.speechSynthesis.getVoices() || []);
-          const preferred = voices.find(v => /google us english|aria|jenny|samantha|natural/i.test(v.name) && v.lang.startsWith("en")) ||
-                            voices.find(v => v.lang.startsWith("en"));
+          const langPrefix = (speechLangRef.current || "en-US").split("-")[0].toLowerCase();
+          const preferred =
+            (selectedVoiceURIRef.current && voices.find(v => v.voiceURI === selectedVoiceURIRef.current)) ||
+            voices.find(v => /google us english|aria|jenny|samantha|natural/i.test(v.name) && v.lang.toLowerCase().startsWith(langPrefix)) ||
+            voices.find(v => v.lang.toLowerCase().startsWith(langPrefix)) ||
+            voices.find(v => v.lang.startsWith("en"));
           if (preferred) utter.voice = preferred;
 
           utter.onend = () => {
             utteranceRef.current = null;
             if (!isMountedRef.current) return;
-            if (resumeAfter && handsFreeRef.current) {
+            if (resumeAfter && handsFreeRef.current && micConsentRef.current === "granted") {
               setStatus("listening");
-              setTimeout(() => startListening(), 200);
+              restartTimerRef.current = setTimeout(() => startListening(), 200);
             } else {
-              setStatus("idle");
+              setStatus(pendingActionRef.current ? "confirming" : "idle");
             }
           };
 
           utter.onerror = () => {
             utteranceRef.current = null;
             if (!isMountedRef.current) return;
-            setStatus("idle");
+            setStatus(pendingActionRef.current ? "confirming" : "idle");
           };
 
           window.speechSynthesis.speak(utter);
         } catch (e) {
           console.warn("SpeechSynthesis notice:", e);
           setStatus("idle");
+        }
+      };
+
+      const executeConfirmedAction = async (pending) => {
+        if (!pending) return null;
+        if (pending.action === "delete_task" && pending.targetTaskId && onDeleteTask) {
+          await Promise.resolve(onDeleteTask(pending.targetTaskId));
+          return { reply: `Deleted '${pending.title}' from your workspace.`, badge: "🗑️ Task Deleted" };
+        }
+        if (pending.action === "complete_task" && pending.targetTaskId && onUpdateTask) {
+          await Promise.resolve(onUpdateTask(pending.targetTaskId, { status: "completed" }));
+          return { reply: `Marked '${pending.title}' as completed.`, badge: "✔️ Marked Completed" };
+        }
+        if (pending.action === "update_task" && pending.targetTaskId && pending.updates && onUpdateTask) {
+          await Promise.resolve(onUpdateTask(pending.targetTaskId, pending.updates));
+          return { reply: `Updated '${pending.title}'.`, badge: "✏️ Task Updated" };
+        }
+        if (pending.action === "create_task" && pending.taskData) {
+          await Promise.resolve(onSaveTask(pending.taskData));
+          if (typeof confetti === "function") {
+            confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
+          }
+          return { reply: `Added '${pending.taskData.title}' to ${pending.taskData.project}.`, badge: `✅ Added to ${pending.taskData.project}` };
+        }
+        return null;
+      };
+
+      const handleConfirmButton = async (approve) => {
+        const pending = pendingActionRef.current;
+        if (!pending || isProcessingRef.current) return;
+        setPendingAction(null);
+        pendingActionRef.current = null;
+        if (!approve) {
+          const msg = {
+            id: "c-" + Date.now(),
+            role: "assistant",
+            text: `Cancelled ${pending.label || "action"}.`,
+            action: "chat",
+            source: "confirmation",
+            time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          };
+          setMessages(prev => [...prev, msg]);
+          speakText(msg.text, true);
+          return;
+        }
+        try {
+          isProcessingRef.current = true;
+          const done = await executeConfirmedAction(pending);
+          if (done && isMountedRef.current) {
+            const msg = {
+              id: "c-" + Date.now(),
+              role: "assistant",
+              text: done.reply,
+              action: pending.action,
+              badge: done.badge,
+              source: "confirmation",
+              time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            };
+            setMessages(prev => [...prev, msg]);
+            speakText(done.reply, true);
+          }
+        } catch (err) {
+          setError("Could not apply that change. Please try again.");
+          setStatus("idle");
+        } finally {
+          isProcessingRef.current = false;
         }
       };
 
@@ -2347,67 +2449,106 @@
           const activeKey = geminiApiKey || localStorage.getItem("pulsetask_gemini_api_key") || "";
 
           let result = null;
+          setThinkingStage("One moment...");
 
-          // 0. Check pending delete confirmation first
-          if (pendingDeleteRef.current) {
-            const pending = pendingDeleteRef.current;
+          // 0. Check pending confirmation (delete, update, complete, or offline heuristic mutation)
+          if (pendingActionRef.current) {
+            const pending = pendingActionRef.current;
             if (/^\s*(?:yes|yeah|yep|confirm|sure|do it|delete it|ok|okay)\b/i.test(text)) {
-              pendingDeleteRef.current = null;
-              result = {
-                reply: `Deleted '${pending.title}' from your workspace.`,
-                action: "delete_task",
-                targetTaskId: pending.id,
-                source: "confirmation"
-              };
+              setPendingAction(null);
+              pendingActionRef.current = null;
+              const done = await executeConfirmedAction(pending);
+              if (done) {
+                const msg = {
+                  id: "a-" + Date.now(),
+                  role: "assistant",
+                  text: done.reply,
+                  action: pending.action,
+                  badge: done.badge,
+                  source: "confirmation",
+                  time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                };
+                if (!isMountedRef.current) return;
+                setMessages(prev => [...prev, msg]);
+                speakText(done.reply, true);
+                return;
+              }
             } else if (/^\s*(?:no|nope|cancel|stop|never mind|don't|do not)\b/i.test(text)) {
-              pendingDeleteRef.current = null;
+              setPendingAction(null);
+              pendingActionRef.current = null;
               result = {
-                reply: `Okay, I kept '${pending.title}'.`,
+                reply: `Okay, I cancelled ${pending.label || "that action"}.`,
                 action: "chat",
                 source: "confirmation"
               };
             } else {
-              pendingDeleteRef.current = null;
+              setPendingAction(null);
+              pendingActionRef.current = null;
             }
           }
 
-          // 1. Try Backend /api/ai/assistant (5s timeout)
+          // 1. Try Backend SSE Streaming /api/ai/assistant/stream (5s timeout)
           if (!result) {
             try {
               const ctrl = new AbortController();
               const timer = setTimeout(() => ctrl.abort(), 5000);
               const headers = getAuthHeaders ? getAuthHeaders() : { "Content-Type": "application/json" };
-              const res = await fetch(`${API_BASE}/ai/assistant`, {
+              const reqBody = JSON.stringify({
+                text,
+                currentDate: todayStr,
+                existingProjects: projectNames,
+                tasks: tasksRef.current.slice(0, 50).map(t => ({
+                  id: String(t.id),
+                  title: String(t.title || "").slice(0, 255),
+                  status: t.status || "todo",
+                  priority: t.priority || "medium",
+                  project: t.project || "Engineering",
+                  dueDate: t.dueDate || null
+                })),
+                history: updatedHistory.slice(-6).map(m => ({ role: m.role === "assistant" ? "assistant" : "user", text: String(m.text || "").slice(0, 2000) }))
+              });
+              const res = await fetch(`${API_BASE}/ai/assistant/stream`, {
                 method: "POST",
                 headers,
                 signal: ctrl.signal,
-                body: JSON.stringify({
-                  text,
-                  currentDate: todayStr,
-                  existingProjects: projectNames,
-                  tasks: tasksRef.current.slice(0, 50).map(t => ({
-                    id: String(t.id),
-                    title: String(t.title || "").slice(0, 255),
-                    status: t.status || "todo",
-                    priority: t.priority || "medium",
-                    project: t.project || "Engineering",
-                    dueDate: t.dueDate || null
-                  })),
-                  history: updatedHistory.slice(-6).map(m => ({ role: m.role === "assistant" ? "assistant" : "user", text: String(m.text || "").slice(0, 2000) }))
-                })
+                body: reqBody
               });
               clearTimeout(timer);
-              if (res.ok) {
+              if (res.ok && res.body && res.headers.get("content-type")?.includes("text/event-stream")) {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buf = "";
+                while (true) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  buf += decoder.decode(value, { stream: true });
+                  const parts = buf.split("\n\n");
+                  buf = parts.pop() || "";
+                  for (const part of parts) {
+                    const line = part.split("\n").find(l => l.startsWith("data: "));
+                    if (!line) continue;
+                    try {
+                      const evt = JSON.parse(line.slice(6));
+                      if (evt.type === "status" && evt.message && isMountedRef.current) {
+                        setThinkingStage(evt.message);
+                      } else if (evt.type === "result" && evt.payload) {
+                        result = evt.payload;
+                      }
+                    } catch (_) {}
+                  }
+                }
+              } else if (res.ok) {
                 result = await res.json();
               }
             } catch (e) {
-              console.warn("Backend assistant notice:", e);
+              console.warn("Backend streaming assistant notice:", e);
             }
           }
 
           // 2. Try Direct Gemini 2.5 Flash if backend didn't respond & client has API key (5s timeout)
           if (!result && activeKey) {
             try {
+              setThinkingStage("Asking Gemini AI...");
               const ctrl = new AbortController();
               const timer = setTimeout(() => ctrl.abort(), 5000);
               const compactTasks = tasksRef.current.slice(0, 50).map(t => ({
@@ -2471,7 +2612,7 @@
             }
           }
 
-          // 3. Offline Heuristic Fallback
+          // 3. Offline Heuristic Fallback (never silently mutates tasks!)
           if (!result) {
             result = clientHeuristicAssistant(text, todayStr, projectNames, tasksRef.current);
           }
@@ -2482,37 +2623,32 @@
           const dateRe = /^\d{4}-\d{2}-\d{2}$/;
           let replyText = typeof result.reply === "string" && result.reply.trim() ? result.reply.trim() : "Done.";
           let badge = null;
+          let requiresConfirm = false;
+          let pendingDraft = null;
           const validTargetTask = result.targetTaskId ? tasksRef.current.find(t => t.id === result.targetTaskId) : null;
+          const isHeuristic = result.source === "heuristic";
 
-          // Always require confirmation before deleting unless already confirmed
-          if (result.action === "delete_task" && result.source !== "confirmation") {
-            result.action = "confirm_delete";
-          }
-
-          if (result.action === "confirm_delete" && validTargetTask) {
-            pendingDeleteRef.current = { id: validTargetTask.id, title: validTargetTask.title };
-            replyText = `Delete '${validTargetTask.title}'? Say yes to confirm or no to cancel.`;
+          // Require explicit confirmation for destructive/mutating actions (delete, update, complete) AND all heuristic mutations
+          if ((result.action === "delete_task" || result.action === "confirm_delete") && validTargetTask) {
+            requiresConfirm = true;
+            pendingDraft = {
+              action: "delete_task",
+              targetTaskId: validTargetTask.id,
+              title: validTargetTask.title,
+              label: `deleting '${validTargetTask.title}'`
+            };
+            replyText = `Delete '${validTargetTask.title}'? Say yes or click Confirm.`;
             badge = "⚠️ Confirm Delete";
-          } else if (result.action === "create_task" && result.taskData && result.taskData.title) {
-            const td = result.taskData;
-            const safePriority = allowedPriorities.has(String(td.priority || "").toLowerCase()) ? String(td.priority).toLowerCase() : "medium";
-            const safeDue = td.dueDate && dateRe.test(String(td.dueDate)) ? String(td.dueDate) : null;
-            await Promise.resolve(onSaveTask({
-              title: String(td.title).slice(0, 255),
-              description: String(td.description || "").slice(0, 5000),
-              project: String(td.project || "Engineering").slice(0, 64),
-              priority: safePriority,
-              dueDate: safeDue,
-              status: "todo",
-              tags: Array.isArray(td.tags) ? td.tags.slice(0, 5) : []
-            }));
-            if (typeof confetti === "function") {
-              confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
-            }
-            badge = `✅ Added to ${td.project || "Engineering"}`;
           } else if (result.action === "complete_task" && validTargetTask && onUpdateTask) {
-            await Promise.resolve(onUpdateTask(validTargetTask.id, { status: "completed" }));
-            badge = "✔️ Marked Completed";
+            requiresConfirm = true;
+            pendingDraft = {
+              action: "complete_task",
+              targetTaskId: validTargetTask.id,
+              title: validTargetTask.title,
+              label: `completing '${validTargetTask.title}'`
+            };
+            replyText = `Mark '${validTargetTask.title}' as completed? Say yes or click Confirm.`;
+            badge = "⚠️ Confirm Complete";
           } else if (result.action === "update_task" && validTargetTask && result.updates && onUpdateTask) {
             const safeUpdates = {};
             for (const [k, v] of Object.entries(result.updates)) {
@@ -2522,14 +2658,54 @@
               safeUpdates[k] = v;
             }
             if (Object.keys(safeUpdates).length) {
-              await Promise.resolve(onUpdateTask(validTargetTask.id, safeUpdates));
-              badge = "✏️ Task Updated";
+              requiresConfirm = true;
+              pendingDraft = {
+                action: "update_task",
+                targetTaskId: validTargetTask.id,
+                title: validTargetTask.title,
+                updates: safeUpdates,
+                label: `updating '${validTargetTask.title}'`
+              };
+              replyText = `Update '${validTargetTask.title}'? Say yes or click Confirm.`;
+              badge = "⚠️ Confirm Update";
             }
-          } else if (result.action === "delete_task" && validTargetTask && onDeleteTask) {
-            await Promise.resolve(onDeleteTask(validTargetTask.id));
-            badge = "🗑️ Task Deleted";
+          } else if (result.action === "create_task" && result.taskData && result.taskData.title) {
+            const td = result.taskData;
+            const safePriority = allowedPriorities.has(String(td.priority || "").toLowerCase()) ? String(td.priority).toLowerCase() : "medium";
+            const safeDue = td.dueDate && dateRe.test(String(td.dueDate)) ? String(td.dueDate) : null;
+            const cleanTask = {
+              title: String(td.title).slice(0, 255),
+              description: String(td.description || "").slice(0, 5000),
+              project: String(td.project || "Engineering").slice(0, 64),
+              priority: safePriority,
+              dueDate: safeDue,
+              status: "todo",
+              tags: Array.isArray(td.tags) ? td.tags.slice(0, 5) : []
+            };
+            if (isHeuristic) {
+              requiresConfirm = true;
+              pendingDraft = {
+                action: "create_task",
+                taskData: cleanTask,
+                title: cleanTask.title,
+                label: `creating '${cleanTask.title}'`
+              };
+              replyText = `AI is unavailable, so I parsed '${cleanTask.title}' (${cleanTask.project}, ${cleanTask.priority}) offline. Say yes or click Confirm to add it.`;
+              badge = "⚡ Offline Fallback — Confirm";
+            } else {
+              await Promise.resolve(onSaveTask(cleanTask));
+              if (typeof confetti === "function") {
+                confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
+              }
+              badge = `✅ Added to ${cleanTask.project}`;
+            }
           } else if (result.action === "list_tasks") {
             badge = "📋 Workspace Summary";
+          }
+
+          if (requiresConfirm && pendingDraft) {
+            setPendingAction(pendingDraft);
+            pendingActionRef.current = pendingDraft;
           }
 
           const assistantMsg = {
@@ -2539,6 +2715,7 @@
             action: result.action,
             badge,
             source: result.source,
+            hasConfirm: Boolean(requiresConfirm && pendingDraft),
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
           };
 
@@ -2579,9 +2756,10 @@
             const rec = new SpeechRec();
             rec.continuous = true;
             rec.interimResults = true;
-            rec.lang = "en-US";
+            rec.lang = speechLangRef.current;
 
             rec.onstart = () => {
+              isListeningActiveRef.current = true;
               if (!isMountedRef.current) return;
               setStatus("listening");
               setError(null);
@@ -2618,25 +2796,32 @@
             };
 
             rec.onerror = (e) => {
+              isListeningActiveRef.current = false;
               if (!isMountedRef.current) return;
               if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+                setMicConsent("denied");
+                localStorage.setItem("pulsetask_mic_consent", "denied");
                 setError("Microphone permission denied. You can still chat by typing below.");
-                setStatus("idle");
+                setStatus("error");
+              } else if (e.error === "network" || e.error === "audio-capture") {
+                setError("Microphone/network error. Tap the mic to retry or type below.");
+                setStatus("error");
               } else if (e.error !== "no-speech" && e.error !== "aborted") {
                 setStatus("idle");
               }
             };
 
             rec.onend = () => {
+              isListeningActiveRef.current = false;
               if (!isMountedRef.current) return;
-              if (handsFreeRef.current && !isProcessingRef.current && statusRef.current !== "speaking") {
-                setTimeout(() => {
-                  if (isMountedRef.current && handsFreeRef.current && !isProcessingRef.current && statusRef.current !== "speaking") {
+              if (micConsentRef.current === "granted" && handsFreeRef.current && !isProcessingRef.current && statusRef.current !== "speaking") {
+                restartTimerRef.current = setTimeout(() => {
+                  if (isMountedRef.current && micConsentRef.current === "granted" && handsFreeRef.current && !isProcessingRef.current && statusRef.current !== "speaking") {
                     startListening();
                   }
                 }, 300);
               } else {
-                setStatus(prev => (prev === "listening" ? "idle" : prev));
+                setStatus(prev => (prev === "listening" ? (pendingActionRef.current ? "confirming" : "idle") : prev));
               }
             };
 
@@ -2648,13 +2833,17 @@
           setError("Voice recognition is unavailable in this browser. Type your instructions below.");
         }
 
-        // Greet user verbally and start listening
-        const openCount = tasksRef.current.filter(t => t.status !== "completed").length;
-        speakText(`Hi! You have ${openCount} open tasks. How can I help?`, true);
+        // Only auto-greet & listen if mic consent was already granted
+        if (micConsentRef.current === "granted") {
+          const openCount = tasksRef.current.filter(t => t.status !== "completed").length;
+          speakText(`Hi! You have ${openCount} open tasks. How can I help?`, true);
+        }
 
         return () => {
           isMountedRef.current = false;
+          isListeningActiveRef.current = false;
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
           if (recognitionRef.current) {
             try { recognitionRef.current.stop(); } catch (_) {}
           }
@@ -2669,9 +2858,14 @@
           if (pending) {
             handleInstruction(pending);
           } else {
-            setStatus("idle");
+            setStatus(pendingActionRef.current ? "confirming" : "idle");
           }
         } else {
+          if (micConsentRef.current !== "granted") {
+            micConsentRef.current = "granted";
+            setMicConsent("granted");
+            localStorage.setItem("pulsetask_mic_consent", "granted");
+          }
           startListening();
         }
       };
@@ -2698,16 +2892,44 @@
                       2-WAY AI
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {status === "listening" ? "🎙️ Listening... speak naturally" :
-                     status === "thinking" ? "🧠 Thinking..." :
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400" aria-live="polite">
+                    {status === "listening" ? `🎙️ Listening (${speechLang})... speak naturally` :
+                     status === "thinking" ? `🧠 ${thinkingStage}` :
                      status === "speaking" ? "🔊 Speaking... (tap mic to interrupt)" :
-                     "Tap mic or type an instruction (audio uses browser speech service)"}
+                     status === "confirming" ? "⚠️ Awaiting your confirmation (Yes / No)" :
+                     status === "error" ? "⚠️ Mic/network issue — tap mic to retry or type" :
+                     "Tap mic or type an instruction"}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center space-x-1">
+                <button
+                  type="button"
+                  onClick={() => setShowVoiceSettings(s => !s)}
+                  className={`p-2 rounded-xl transition-colors ${showVoiceSettings ? "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40" : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"}`}
+                  title="Voice Language, Speed & Privacy Settings"
+                >
+                  <Icon name="sliders" className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingAction(null);
+                    pendingActionRef.current = null;
+                    setMessages([{
+                      id: "cleared-" + Date.now(),
+                      role: "assistant",
+                      text: "Conversation cleared. How can I help?",
+                      action: "chat",
+                      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                    }]);
+                  }}
+                  className="p-2 text-slate-400 hover:text-red-500 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  title="Clear Conversation History"
+                >
+                  <Icon name="trash" className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -2738,8 +2960,108 @@
               </div>
             </div>
 
+            {/* Voice & Privacy Settings Drawer */}
+            {showVoiceSettings && (
+              <div className="px-5 py-3 bg-slate-50 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800 space-y-2.5 text-xs flex-shrink-0">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Language</label>
+                    <select
+                      value={speechLang}
+                      onChange={(e) => setSpeechLang(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs"
+                    >
+                      <option value="en-US">English (US)</option>
+                      <option value="en-GB">English (UK)</option>
+                      <option value="en-IN">English (India)</option>
+                      <option value="es-ES">Español</option>
+                      <option value="fr-FR">Français</option>
+                      <option value="de-DE">Deutsch</option>
+                      <option value="hi-IN">हिन्दी (Hindi)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">TTS Speed ({speechRate.toFixed(2)}x)</label>
+                    <input
+                      type="range"
+                      min="0.80"
+                      max="1.40"
+                      step="0.05"
+                      value={speechRate}
+                      onChange={(e) => setSpeechRate(parseFloat(e.target.value))}
+                      className="w-full accent-purple-600"
+                    />
+                  </div>
+                </div>
+                {availableVoices.length > 0 && (
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">TTS Voice</label>
+                    <select
+                      value={selectedVoiceURI}
+                      onChange={(e) => setSelectedVoiceURI(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs"
+                    >
+                      <option value="">Auto (Recommended English)</option>
+                      {availableVoices.slice(0, 30).map((v) => (
+                        <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] text-slate-500">Transcripts stay in memory only (not retained).</span>
+                  {micConsent === "granted" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopListening();
+                        setMicConsent("prompt");
+                        localStorage.removeItem("pulsetask_mic_consent");
+                      }}
+                      className="text-[11px] font-semibold text-red-600 hover:underline"
+                    >
+                      Revoke Mic Consent
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Microphone Consent & Privacy Banner */}
+            {micConsent === "prompt" && (
+              <div className="px-5 py-3 bg-indigo-50 dark:bg-indigo-950/40 border-b border-indigo-200 dark:border-indigo-900/60 flex items-center justify-between gap-3 flex-shrink-0">
+                <div className="text-[11px] text-indigo-900 dark:text-indigo-200 leading-snug">
+                  <strong>Microphone & Privacy:</strong> Voice recognition uses your browser&apos;s speech service. Transcripts are not stored on PulseTask servers.
+                </div>
+                <div className="flex items-center space-x-1.5 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMicConsent("granted");
+                      localStorage.setItem("pulsetask_mic_consent", "granted");
+                      const openCount = tasksRef.current.filter(t => t.status !== "completed").length;
+                      speakText(`Hi! You have ${openCount} open tasks. How can I help?`, true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
+                  >
+                    Allow Mic
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMicConsent("denied");
+                      localStorage.setItem("pulsetask_mic_consent", "denied");
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-semibold"
+                  >
+                    Text Only
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Conversation History Thread */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-slate-50/60 dark:bg-[#0b0f19]/60">
+            <div className="flex-1 overflow-y-auto p-5 space-y-3 bg-slate-50/60 dark:bg-[#0b0f19]/60" aria-live="polite">
               {error && (
                 <div className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-red-600 dark:text-red-400 text-xs">
                   ⚠️ {error}
@@ -2770,10 +3092,33 @@
                       </div>
                     )}
                     <p className="leading-relaxed text-[13px]">{m.text}</p>
+                    {m.hasConfirm && pendingAction && messages[messages.length - 1]?.id === m.id && (
+                      <div className="flex items-center space-x-2 mt-2">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmButton(true)}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmButton(false)}
+                          className="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-[11px] font-bold"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between mt-1.5 space-x-2">
                       {m.badge && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200/60 dark:border-purple-800">
                           {m.badge}
+                        </span>
+                      )}
+                      {m.role === "assistant" && m.source && (
+                        <span className="text-[10px] text-slate-400">
+                          {m.source === "gemini" ? "✨ Gemini" : m.source === "heuristic" ? "⚡ Offline" : ""}
                         </span>
                       )}
                       <span className={`text-[10px] ml-auto ${m.role === "user" ? "text-purple-200" : "text-slate-400"}`}>

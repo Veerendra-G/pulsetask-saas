@@ -1,10 +1,12 @@
 """Async AI router for voice task parsing and authenticated two-way personal assistant."""
 
 import asyncio
+import json
 import logging
 import os
 from typing import Any, List
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from psycopg2.extras import RealDictCursor
 
 from auth import get_current_user_required
@@ -67,18 +69,16 @@ async def ai_parse_task(
     return AIParseTaskResponse(**result)
 
 
-@router.post("/assistant", response_model=AIAssistantResponse)
-async def ai_assistant(
+async def _resolve_assistant_response(
     payload: AIAssistantRequest,
-    current_user: dict = Depends(get_current_user_required),
-    conn: Any = Depends(get_db),
-    _: None = Depends(rate_limit("ai_assistant", max_requests=20, window_seconds=60)),
-):
+    current_user: dict,
+    conn: Any,
+) -> dict:
+    """Shared assistant resolver used by both JSON and SSE streaming endpoints."""
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Spoken instruction text is required.")
 
-    # Load authoritative tasks from the database for the authenticated user without blocking event loop
     db_tasks: List[dict] = []
     try:
         db_tasks = await asyncio.to_thread(_fetch_user_tasks_sync, conn, current_user["id"])
@@ -109,4 +109,37 @@ async def ai_assistant(
             tasks=tasks,
         )
 
-    return AIAssistantResponse(**result)
+    return AIAssistantResponse(**result).model_dump()
+
+
+@router.post("/assistant", response_model=AIAssistantResponse)
+async def ai_assistant(
+    payload: AIAssistantRequest,
+    current_user: dict = Depends(get_current_user_required),
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("ai_assistant", max_requests=20, window_seconds=60)),
+):
+    return await _resolve_assistant_response(payload, current_user, conn)
+
+
+@router.post("/assistant/stream")
+async def ai_assistant_stream(
+    payload: AIAssistantRequest,
+    current_user: dict = Depends(get_current_user_required),
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("ai_assistant", max_requests=20, window_seconds=60)),
+):
+    """Stream Server-Sent Events (SSE) for lower perceived voice latency."""
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Spoken instruction text is required.")
+
+    async def event_stream():
+        yield f"data: {json.dumps({'type': 'status', 'stage': 'thinking', 'message': 'Processing your request...'})}\n\n"
+        resolved = await _resolve_assistant_response(payload, current_user, conn)
+        yield f"data: {json.dumps({'type': 'result', 'payload': resolved})}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
