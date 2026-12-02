@@ -73,7 +73,7 @@ async def _resolve_assistant_response(
     payload: AIAssistantRequest,
     current_user: dict,
     conn: Any,
-) -> dict:
+) -> AIAssistantResponse:
     """Shared assistant resolver used by both JSON and SSE streaming endpoints."""
     text = payload.text.strip()
     if not text:
@@ -109,7 +109,7 @@ async def _resolve_assistant_response(
             tasks=tasks,
         )
 
-    return AIAssistantResponse(**result).model_dump()
+    return AIAssistantResponse(**result)
 
 
 @router.post("/assistant", response_model=AIAssistantResponse)
@@ -136,7 +136,7 @@ async def ai_assistant_stream(
     async def event_stream():
         yield f"data: {json.dumps({'type': 'status', 'stage': 'thinking', 'message': 'Processing your request...'})}\n\n"
         resolved = await _resolve_assistant_response(payload, current_user, conn)
-        yield f"data: {json.dumps({'type': 'result', 'payload': resolved})}\n\n"
+        yield f"data: {json.dumps({'type': 'result', 'payload': resolved.model_dump()})}\n\n"
 
     return StreamingResponse(
         event_stream(),
