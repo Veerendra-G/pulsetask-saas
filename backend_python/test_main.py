@@ -98,9 +98,8 @@ class MainApiTests(unittest.TestCase):
 
     def test_register_validates_email_whitespace_and_multibyte_bytes(self):
         conn = FakeConn(FakeCursor())
-        with self.assertRaises(HTTPException) as ctx:
-            auth_router.register(UserRegister(email="invalid-email", password="secret123", name="Test"), response=Response(), conn=conn)
-        self.assertEqual(ctx.exception.status_code, 400)
+        with self.assertRaises(ValidationError):
+            UserRegister(email="invalid-email", password="secret123", name="Test")
 
         with self.assertRaises(HTTPException) as ctx2:
             auth_router.register(UserRegister(email="a@example.com", password="      ", name="Test"), response=Response(), conn=conn)
@@ -444,6 +443,38 @@ class MainApiTests(unittest.TestCase):
         self.assertIn('"type": "status"', body)
         self.assertIn('"type": "result"', body)
         self.assertIn('"source": "heuristic"', body)
+
+    def test_short_lived_access_token_and_refresh_revocation(self):
+        self.assertEqual(auth_mod.ACCESS_TOKEN_EXPIRE_MINUTES, 15)
+        rt = auth_mod.create_refresh_token("u-ref", "ref@example.com", "Ref User")
+        decoded = auth_mod.decode_access_token(rt)
+        self.assertEqual(decoded["purpose"], "refresh")
+
+        class FakeReq:
+            def __init__(self, cookies):
+                self.cookies = cookies
+
+        # Revoked/missing refresh token in DB must return 401
+        conn_revoked = FakeConn(FakeCursor(fetchone_results=[None]))
+        with self.assertRaises(HTTPException) as ctx_rev:
+            auth_router.refresh_access_token(
+                FakeReq({auth_mod.REFRESH_TOKEN_COOKIE_NAME: rt}),
+                Response(),
+                conn=conn_revoked,
+            )
+        self.assertEqual(ctx_rev.exception.status_code, 401)
+
+        # Valid refresh token rotates and returns new 15-min access + refresh token
+        user_row = {"id": "u-ref", "email": "ref@example.com", "name": "Ref User", "avatar_url": None, "provider": "local", "created_at": None}
+        conn_ok = FakeConn(FakeCursor(fetchone_results=[{"id": "rft-1", "user_id": "u-ref"}, user_row]))
+        res = auth_router.refresh_access_token(
+            FakeReq({auth_mod.REFRESH_TOKEN_COOKIE_NAME: rt}),
+            Response(),
+            conn=conn_ok,
+        )
+        self.assertIn("token", res)
+        self.assertIn("refreshToken", res)
+        self.assertTrue(conn_ok.committed)
 
 
 if __name__ == "__main__":

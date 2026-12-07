@@ -68,8 +68,19 @@ def init_db():
                 );
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS refresh_tokens (
+                    id VARCHAR(64) PRIMARY KEY,
+                    user_id VARCHAR(64) NOT NULL,
+                    token_hash VARCHAR(128) NOT NULL,
+                    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    revoked_at TIMESTAMP WITH TIME ZONE,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_hash ON refresh_tokens(token_hash);")
         conn.commit()
         conn.close()
-        logger.info("Connected to Neon PostgreSQL & verified tables (users, tasks, password_reset_tokens).")
+        logger.info("Connected to Neon PostgreSQL & verified tables (users, tasks, password_reset_tokens, refresh_tokens).")
     except Exception as e:
         logger.warning("Could not initialize Neon database: %s", e)

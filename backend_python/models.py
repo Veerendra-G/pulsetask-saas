@@ -1,7 +1,7 @@
 from datetime import datetime
 import re
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 _DUE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -67,24 +67,28 @@ class TaskResponse(TaskBase):
 
 # --- User Authentication Models ---
 class UserRegister(BaseModel):
-    email: str = Field(..., min_length=5, max_length=255, description="User email address")
+    email: EmailStr = Field(..., max_length=255, description="User email address")
     password: str = Field(..., min_length=6, max_length=72, description="User password (min 6, max 72 chars)")
     name: Optional[str] = Field(default="", max_length=255, description="User display name")
 
 
 class UserLogin(BaseModel):
-    email: str = Field(..., min_length=5, max_length=255, description="User email address")
+    email: EmailStr = Field(..., max_length=255, description="User email address")
     password: str = Field(..., min_length=1, max_length=72, description="User password")
 
 
 class ForgotPasswordRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=255, description="Registered email address")
+    email: EmailStr = Field(..., max_length=255, description="Registered email address")
 
 
 class ResetPasswordRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=255, description="Registered email address")
+    email: EmailStr = Field(..., max_length=255, description="Registered email address")
     new_password: str = Field(..., min_length=6, max_length=72, description="New password")
     token: Optional[str] = Field(default=None, description="Signed password reset token")
+
+
+class RefreshTokenRequest(BaseModel):
+    refreshToken: Optional[str] = Field(default=None, max_length=1024, description="Refresh token")
 
 
 class GoogleAuthRequest(BaseModel):
@@ -115,6 +119,7 @@ class UserResponse(BaseModel):
 
 class AuthResponse(BaseModel):
     token: str
+    refreshToken: Optional[str] = None
     token_type: str = "bearer"
     user: UserResponse
 

@@ -7,17 +7,21 @@ import os
 import time
 import uuid
 from typing import Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
 
 from auth import (
+    REFRESH_TOKEN_COOKIE_NAME,
+    REFRESH_TOKEN_EXPIRE_DAYS,
     clear_auth_cookie,
     create_access_token,
+    create_refresh_token,
     create_reset_token,
     decode_access_token,
     get_current_user_required,
     hash_password,
+    hash_token,
     set_auth_cookie,
     validate_password_bytes,
     verify_password,
@@ -26,6 +30,7 @@ from models import (
     AuthResponse,
     ForgotPasswordRequest,
     GoogleAuthRequest,
+    RefreshTokenRequest,
     ResetPasswordRequest,
     SocialAuthRequest,
     UserLogin,
@@ -50,8 +55,53 @@ def _hash_reset_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def _issue_session_tokens(
+    cur: Any,
+    conn: Any,
+    response: Response,
+    user_row: dict,
+    picture_override: Optional[str] = None,
+    provider_default: str = "local",
+) -> dict:
+    """Issue a 15-min access token + 7-day revocable refresh token and set HttpOnly cookies."""
+    access_token = create_access_token(
+        user_id=user_row["id"],
+        email=user_row["email"],
+        name=user_row.get("name"),
+    )
+    refresh_token = create_refresh_token(
+        user_id=user_row["id"],
+        email=user_row["email"],
+        name=user_row.get("name"),
+    )
+    refresh_exp = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    try:
+        cur.execute(
+            """
+            INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at)
+            VALUES (%s, %s, %s, %s);
+            """,
+            (f"rft-{uuid.uuid4().hex[:16]}", user_row["id"], hash_token(refresh_token), refresh_exp),
+        )
+        conn.commit()
+    except Exception as exc:
+        logger.warning("Could not persist refresh token for %s: %s", user_row["id"], exc)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    set_auth_cookie(response, access_token, refresh_token=refresh_token)
+    return {
+        "token": access_token,
+        "refreshToken": refresh_token,
+        "token_type": "bearer",
+        "user": row_to_user_dict(user_row, picture_override=picture_override, provider_default=provider_default),
+    }
+
+
 def _upsert_verified_oauth_user(
     conn: Any,
+    response: Response,
     provider: str,
     credential: Optional[str],
     clerk_session_id: Optional[str],
@@ -110,16 +160,9 @@ def _upsert_verified_oauth_user(
                 except Exception:
                     pass
 
-            token = create_access_token(
-                user_id=user_row["id"],
-                email=user_row["email"],
-                name=user_row["name"],
+            return _issue_session_tokens(
+                cur, conn, response, user_row, picture_override=picture, provider_default=provider
             )
-            return {
-                "token": token,
-                "token_type": "bearer",
-                "user": row_to_user_dict(user_row, picture_override=picture, provider_default=provider),
-            }
     except HTTPException:
         raise
     except Exception:
@@ -160,13 +203,7 @@ def register(
                 raise HTTPException(status_code=409, detail="This email is already registered. Please sign in.")
             conn.commit()
 
-            token = create_access_token(user_id=user_row["id"], email=user_row["email"], name=user_row["name"])
-            set_auth_cookie(response, token)
-            return {
-                "token": token,
-                "token_type": "bearer",
-                "user": row_to_user_dict(user_row),
-            }
+            return _issue_session_tokens(cur, conn, response, user_row)
     except HTTPException:
         raise
     except pg_errors.UniqueViolation:
@@ -193,13 +230,7 @@ def login(
             if not user_row or not verify_password(creds.password, user_row["password_hash"]):
                 raise HTTPException(status_code=401, detail="Invalid email or password.")
 
-            token = create_access_token(user_id=user_row["id"], email=user_row["email"], name=user_row["name"])
-            set_auth_cookie(response, token)
-            return {
-                "token": token,
-                "token_type": "bearer",
-                "user": row_to_user_dict(user_row),
-            }
+            return _issue_session_tokens(cur, conn, response, user_row)
     except HTTPException:
         raise
     except Exception:
@@ -291,6 +322,10 @@ def reset_password(
                 "UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = %s;",
                 (reset_row["id"],),
             )
+            cur.execute(
+                "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = %s AND revoked_at IS NULL;",
+                (user_row["id"],),
+            )
             conn.commit()
         return {"success": True, "message": "Password updated successfully! You can now sign in with your new password."}
     except HTTPException:
@@ -304,33 +339,102 @@ def reset_password(
 @router.post("/social", response_model=AuthResponse)
 def social_auth(payload: SocialAuthRequest, response: Response, conn: Any = Depends(get_db)):
     provider = (payload.provider or "google").strip().lower()
-    auth_res = _upsert_verified_oauth_user(
+    return _upsert_verified_oauth_user(
         conn=conn,
+        response=response,
         provider=provider,
         credential=payload.credential,
         clerk_session_id=payload.clerkSessionId,
         default_name_style="title",
     )
-    set_auth_cookie(response, auth_res["token"])
-    return auth_res
 
 
 @router.post("/google", response_model=AuthResponse)
 def google_auth(payload: GoogleAuthRequest, response: Response, conn: Any = Depends(get_db)):
-    auth_res = _upsert_verified_oauth_user(
+    return _upsert_verified_oauth_user(
         conn=conn,
+        response=response,
         provider="google",
         credential=payload.credential,
         clerk_session_id=payload.clerkSessionId,
         default_name_style="capitalize",
     )
-    set_auth_cookie(response, auth_res["token"])
-    return auth_res
+
+
+@router.post("/refresh", response_model=AuthResponse)
+def refresh_access_token(
+    request: Request,
+    response: Response,
+    payload: Optional[RefreshTokenRequest] = None,
+    conn: Any = Depends(get_db),
+    _: None = Depends(rate_limit("auth_refresh", max_requests=20, window_seconds=60)),
+):
+    """Rotate refresh token and issue a fresh 15-minute access token."""
+    raw_refresh = (payload.refreshToken if payload and payload.refreshToken else None) or request.cookies.get(REFRESH_TOKEN_COOKIE_NAME)
+    if not raw_refresh:
+        raise HTTPException(status_code=401, detail="Refresh token is required.")
+
+    decoded = decode_access_token(raw_refresh)
+    if not decoded or decoded.get("purpose") != "refresh" or not decoded.get("sub"):
+        raise HTTPException(status_code=401, detail="Invalid or expired refresh token.")
+
+    tok_hash = hash_token(raw_refresh)
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, user_id FROM refresh_tokens
+                WHERE token_hash = %s
+                  AND user_id = %s
+                  AND revoked_at IS NULL
+                  AND expires_at > CURRENT_TIMESTAMP;
+                """,
+                (tok_hash, decoded["sub"]),
+            )
+            rt_row = cur.fetchone()
+            if not rt_row:
+                raise HTTPException(status_code=401, detail="Refresh token has been revoked or expired.")
+
+            cur.execute(
+                "SELECT id, email, name, avatar_url, provider, created_at FROM users WHERE id = %s;",
+                (decoded["sub"],),
+            )
+            user_row = cur.fetchone()
+            if not user_row:
+                raise HTTPException(status_code=401, detail="User account not found.")
+
+            cur.execute("UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = %s;", (rt_row["id"],))
+            return _issue_session_tokens(cur, conn, response, user_row)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Refresh token error: %s", exc)
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Could not refresh session.")
 
 
 @router.post("/logout")
-def logout(response: Response):
-    """Clear the HttpOnly session cookie."""
+def logout(
+    request: Request,
+    response: Response,
+    payload: Optional[RefreshTokenRequest] = None,
+    conn: Any = Depends(get_db),
+):
+    """Revoke refresh token if present and clear HttpOnly session cookies."""
+    raw_refresh = (payload.refreshToken if payload and payload.refreshToken else None) or request.cookies.get(REFRESH_TOKEN_COOKIE_NAME)
+    if raw_refresh:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = %s AND revoked_at IS NULL;",
+                    (hash_token(raw_refresh),),
+                )
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
     clear_auth_cookie(response)
     return {"success": True, "message": "Signed out successfully."}
 

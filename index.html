@@ -400,7 +400,8 @@
       const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
       const [geminiApiKey, setGeminiApiKey] = useState(() => {
         try {
-          return localStorage.getItem("pulsetask_gemini_api_key") || "";
+          try { localStorage.removeItem("pulsetask_gemini_api_key"); } catch (_) {}
+          return sessionStorage.getItem("pulsetask_gemini_api_key") || "";
         } catch {
           return "";
         }
@@ -1729,7 +1730,11 @@
             apiKey={geminiApiKey}
             onSaveKey={(k) => {
               setGeminiApiKey(k);
-              try { localStorage.setItem("pulsetask_gemini_api_key", k); } catch (_) {}
+              try {
+                localStorage.removeItem("pulsetask_gemini_api_key");
+                if (k) sessionStorage.setItem("pulsetask_gemini_api_key", k);
+                else sessionStorage.removeItem("pulsetask_gemini_api_key");
+              } catch (_) {}
               showToast(k ? "Gemini API key saved!" : "Gemini API key cleared (using built-in NLP engine)");
             }}
           />
@@ -2446,7 +2451,7 @@
 
           const projectNames = (projects || []).map(p => p.name).filter(n => n && n !== "All Projects");
           const todayStr = formatLocalDate(new Date());
-          const activeKey = geminiApiKey || localStorage.getItem("pulsetask_gemini_api_key") || "";
+          const activeKey = geminiApiKey || sessionStorage.getItem("pulsetask_gemini_api_key") || "";
 
           let result = null;
           setThinkingStage("One moment...");

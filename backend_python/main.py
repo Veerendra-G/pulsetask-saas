@@ -15,7 +15,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from database import init_db
 from routers import ai_router, auth_router, health_router, tasks_router
 
 logging.basicConfig(
@@ -25,7 +24,6 @@ logging.basicConfig(
 
 _IS_PROD = os.getenv("VERCEL") == "1" or os.getenv("ENV", "").lower() == "production"
 _DOCS_ENABLED = (not _IS_PROD) or os.getenv("ENABLE_DOCS") == "1"
-_DB_INITIALIZED = False
 
 _DEFAULT_ORIGINS = [
     "https://pulsetask-saas-1zgj-seven.vercel.app",
@@ -77,15 +75,6 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={"detail": "Internal server error.", "requestId": request_id},
     )
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    global _DB_INITIALIZED
-    if os.getenv("RUN_STARTUP_MIGRATIONS") != "1" or _DB_INITIALIZED:
-        return
-    init_db()
-    _DB_INITIALIZED = True
 
 
 @app.get("/openapi.json", include_in_schema=False)
