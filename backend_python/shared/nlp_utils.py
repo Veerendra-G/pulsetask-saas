@@ -14,7 +14,7 @@ from models import AIParseTaskResponse, AIAssistantResponse, AssistantMessage
 from .validators import ALLOWED_TASK_UPDATE_FIELDS
 
 logger = logging.getLogger("pulsetask.ai")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 _VALID_PRIORITIES = {"urgent", "high", "medium", "low"}
 _DUE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
