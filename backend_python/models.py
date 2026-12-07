@@ -129,12 +129,39 @@ class AuthResponse(BaseModel):
     user: UserResponse
 
 
+_ALLOWED_AI_LANGUAGES = {
+    "en-US", "en-GB", "en-IN", "te-IN", "hi-IN", "kn-IN", "es-ES", "fr-FR", "de-DE",
+}
+_LANG_SHORT_MAP = {
+    "en": "en-US", "te": "te-IN", "hi": "hi-IN", "kn": "kn-IN",
+    "es": "es-ES", "fr": "fr-FR", "de": "de-DE",
+}
+
+
+def _normalize_ai_language(v: Optional[str]) -> str:
+    if v is None or not str(v).strip():
+        return "en-US"
+    raw = str(v).strip()
+    if raw in _ALLOWED_AI_LANGUAGES:
+        return raw
+    short = raw.lower().split("-")[0]
+    if short in _LANG_SHORT_MAP and len(raw) <= 5:
+        return _LANG_SHORT_MAP[short]
+    raise ValueError(f"Unsupported language tag: {raw}")
+
+
 # --- AI Task Parsing Models ---
 class AIParseTaskRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000, description="Voice transcript or task description")
     currentDate: Optional[str] = Field(default=None, max_length=32, description="Current client date YYYY-MM-DD")
     existingProjects: Optional[List[str]] = Field(default_factory=list, max_length=30)
+    language: Optional[str] = Field(default="en-US", max_length=16, description="BCP-47 voice/UI language")
     apiKey: Optional[str] = Field(default=None, max_length=256, description="Optional Gemini API key")
+
+    @field_validator("language")
+    @classmethod
+    def check_language(cls, v: Optional[str]) -> str:
+        return _normalize_ai_language(v)
 
 
 class AIParseTaskResponse(BaseModel):
@@ -168,7 +195,13 @@ class AIAssistantRequest(BaseModel):
     existingProjects: Optional[List[str]] = Field(default_factory=list, max_length=30)
     tasks: Optional[List[AssistantTaskContext]] = Field(default_factory=list, max_length=50, description="Current tasks context")
     history: Optional[List[AssistantMessage]] = Field(default_factory=list, max_length=20)
+    language: Optional[str] = Field(default="en-US", max_length=16, description="BCP-47 voice/UI language")
     apiKey: Optional[str] = Field(default=None, max_length=256)
+
+    @field_validator("language")
+    @classmethod
+    def check_language(cls, v: Optional[str]) -> str:
+        return _normalize_ai_language(v)
 
 
 class AIAssistantResponse(BaseModel):

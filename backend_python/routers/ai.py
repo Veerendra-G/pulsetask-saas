@@ -57,6 +57,7 @@ async def ai_parse_task(
             api_key=api_key,
             current_date_str=payload.currentDate,
             existing_projects=payload.existingProjects,
+            language=payload.language or "en-US",
         )
 
     if not result:
@@ -64,6 +65,7 @@ async def ai_parse_task(
             text=text,
             current_date_str=payload.currentDate,
             existing_projects=payload.existingProjects,
+            language=payload.language or "en-US",
         )
 
     return AIParseTaskResponse(**result)
@@ -99,6 +101,7 @@ async def _resolve_assistant_response(
             existing_projects=projects,
             tasks=tasks,
             history=payload.history or [],
+            language=payload.language or "en-US",
         )
 
     if not result:
@@ -107,6 +110,7 @@ async def _resolve_assistant_response(
             current_date_str=payload.currentDate,
             existing_projects=projects,
             tasks=tasks,
+            language=payload.language or "en-US",
         )
 
     return AIAssistantResponse(**result)

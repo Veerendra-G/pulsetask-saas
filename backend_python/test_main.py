@@ -500,6 +500,57 @@ class MainApiTests(unittest.TestCase):
         self.assertEqual(res["preferredLang"], "te")
         self.assertTrue(conn.committed)
 
+    def test_multilingual_voice_agent_te_hi_kn(self):
+        from datetime import datetime
+
+        # 1. Language allowlist validation
+        with self.assertRaises(ValidationError):
+            AIAssistantRequest(text="hi", language="xx-ZZ")
+        ok_req = AIAssistantRequest(text="రేపు టాస్క్ యాడ్ చేయి", language="te")
+        self.assertEqual(ok_req.language, "te-IN")
+
+        # 2. Indic numerals and relative dates (Telugu, Hindi, Kannada)
+        today = datetime(2026, 12, 7)
+        self.assertEqual(nlp_utils.normalize_indic_numerals("५ ౨ ೩"), "5 2 3")
+        self.assertEqual(nlp_utils._parse_due_date_from_text("రేపు టాస్క్", today), "2026-12-08")
+        self.assertEqual(nlp_utils._parse_due_date_from_text("कल मीटिंग है", today), "2026-12-08")
+        self.assertEqual(nlp_utils._parse_due_date_from_text("ನಾಳೆ ಕೆಲಸ ಸೇರಿಸಿ", today), "2026-12-08")
+        self.assertEqual(nlp_utils._parse_due_date_from_text("परसों रिपोर्ट", today), "2026-12-09")
+        self.assertEqual(nlp_utils._parse_due_date_from_text("ಇಂದು కాల్", today), "2026-12-07")
+
+        # 3. Non-English heuristic fallback must NOT guess or create junk tasks
+        for lang_code in ("te-IN", "hi-IN", "kn-IN"):
+            fb = nlp_utils.heuristic_assistant("రేపు పాలు కొను", "2026-12-07", [], [], language=lang_code)
+            self.assertEqual(fb["action"], "chat")
+            self.assertEqual(fb["source"], "heuristic")
+
+        # 4. Mocked Gemini responses across Telugu, Hindi, Kannada intents keep English enums + ISO dates
+        cases = [
+            ("te-IN", "రేపు ప్రాజెక్ట్ రిపోర్ట్ యాడ్ చేయి", {"reply": "సరే, రేపటికి టాస్క్ చేర్చాను.", "action": "create_task", "taskData": {"title": "Project report", "project": "Engineering", "priority": "high", "dueDate": "2026-12-08"}}),
+            ("hi-IN", "रिपोर्ट को पूरा चिह्नित करें", {"reply": "ठीक है, मैंने कार्य पूरा कर दिया है।", "action": "complete_task", "targetTaskId": "t1"}),
+            ("kn-IN", "ಹಳೆಯ ಟಾಸ್ಕ್ ಅಳಿಸಿ", {"reply": "ಹಳೆಯ ಟಾಸ್ಕ್ ಅಳಿಸಬೇಕೇ?", "action": "delete_task", "targetTaskId": "t1"}),
+            ("hi-IN", "आज के कार्य दिखाएं", {"reply": "आज आपके पास 1 कार्य है।", "action": "list_tasks"}),
+        ]
+        for lang_code, utterance, mock_payload in cases:
+            with patch.object(nlp_utils, "_post_gemini_sync", return_value={"candidates": [{"content": {"parts": [{"text": json.dumps(mock_payload)}]}}]}):
+                res = asyncio.run(
+                    nlp_utils.call_gemini_assistant_async(
+                        text=utterance,
+                        api_key="fake-key",
+                        current_date_str="2026-12-07",
+                        existing_projects=["Engineering"],
+                        tasks=[{"id": "t1", "title": "Report", "status": "todo", "priority": "high", "project": "Engineering", "dueDate": "2026-12-07"}],
+                        history=[],
+                        language=lang_code,
+                    )
+                )
+            self.assertIsNotNone(res)
+            self.assertEqual(res["reply"], mock_payload["reply"])
+            if mock_payload["action"] == "delete_task":
+                self.assertEqual(res["action"], "confirm_delete")
+            else:
+                self.assertEqual(res["action"], mock_payload["action"])
+
 
 if __name__ == "__main__":
     unittest.main()
