@@ -50,5 +50,6 @@ def row_to_user_dict(
         "name": row.get("name") or "",
         "avatarUrl": picture_override or row.get("avatar_url"),
         "provider": row.get("provider") or provider_default,
+        "preferredLang": row.get("preferred_lang") or "en",
         "createdAt": row.get("created_at"),
     }

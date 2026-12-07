@@ -476,6 +476,30 @@ class MainApiTests(unittest.TestCase):
         self.assertIn("refreshToken", res)
         self.assertTrue(conn_ok.committed)
 
+    def test_user_preferences_lang_update(self):
+        from models import UserPreferencesUpdate
+
+        with self.assertRaises(ValidationError):
+            UserPreferencesUpdate(preferredLang="xx")
+
+        updated_row = {
+            "id": "u-1",
+            "email": "u1@example.com",
+            "name": "User",
+            "avatar_url": None,
+            "provider": "local",
+            "preferred_lang": "te",
+            "created_at": None,
+        }
+        conn = FakeConn(FakeCursor(fetchone_results=[updated_row]))
+        res = auth_router.update_user_preferences(
+            UserPreferencesUpdate(preferredLang="te"),
+            current_user={"id": "u-1"},
+            conn=conn,
+        )
+        self.assertEqual(res["preferredLang"], "te")
+        self.assertTrue(conn.committed)
+
 
 if __name__ == "__main__":
     unittest.main()

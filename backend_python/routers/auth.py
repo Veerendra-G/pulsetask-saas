@@ -34,6 +34,7 @@ from models import (
     ResetPasswordRequest,
     SocialAuthRequest,
     UserLogin,
+    UserPreferencesUpdate,
     UserRegister,
     UserResponse,
 )
@@ -447,7 +448,7 @@ def get_current_user_profile(
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "SELECT id, email, name, avatar_url, provider, created_at FROM users WHERE id = %s;",
+                "SELECT id, email, name, avatar_url, provider, preferred_lang, created_at FROM users WHERE id = %s;",
                 (current_user["id"],),
             )
             user_row = cur.fetchone()
@@ -458,3 +459,33 @@ def get_current_user_profile(
         raise
     except Exception:
         raise HTTPException(status_code=500, detail="Failed to fetch profile.")
+
+
+@router.patch("/preferences", response_model=UserResponse)
+def update_user_preferences(
+    payload: UserPreferencesUpdate,
+    current_user: dict = Depends(get_current_user_required),
+    conn: Any = Depends(get_db),
+):
+    """Persist the authenticated user's preferred UI language."""
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                UPDATE users
+                SET preferred_lang = %s
+                WHERE id = %s
+                RETURNING id, email, name, avatar_url, provider, preferred_lang, created_at;
+                """,
+                (payload.preferredLang, current_user["id"]),
+            )
+            user_row = cur.fetchone()
+            if not user_row:
+                raise HTTPException(status_code=404, detail="User not found")
+            conn.commit()
+            return row_to_user_dict(user_row)
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Failed to update preferences.")

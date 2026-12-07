@@ -12,10 +12,10 @@
   <meta name="apple-mobile-web-app-title" content="PulseTask">
   <meta name="theme-color" content="#4f46e5">
   
-  <!-- Inter & Plus Jakarta Sans Fonts -->
+  <!-- Inter, Plus Jakarta Sans & Noto Sans (Telugu, Devanagari, Kannada) Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Telugu:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Kannada:wght@400;500;600;700&display=swap" rel="stylesheet">
 
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -25,7 +25,7 @@
       theme: {
         extend: {
           fontFamily: {
-            sans: ['"Plus Jakarta Sans"', 'Inter', 'sans-serif'],
+            sans: ['"Plus Jakarta Sans"', 'Inter', '"Noto Sans Telugu"', '"Noto Sans Devanagari"', '"Noto Sans Kannada"', 'sans-serif'],
           },
           colors: {
             brand: {
@@ -75,7 +75,8 @@
 
   <style>
     body {
-      font-family: 'Plus Jakarta Sans', sans-serif;
+      font-family: 'Plus Jakarta Sans', 'Inter', 'Noto Sans Telugu', 'Noto Sans Devanagari', 'Noto Sans Kannada', sans-serif;
+      line-height: 1.5;
     }
     /* Custom Modern Scrollbars */
     ::-webkit-scrollbar {
@@ -102,7 +103,514 @@
 
   <!-- Main React Application Script -->
   <script type="text/babel">
-    const { useState, useEffect, useMemo, useRef } = React;
+    const { useState, useEffect, useMemo, useRef, createContext, useContext } = React;
+
+    // --- INTERNATIONALIZATION (en, te, hi, kn) ---
+    const SUPPORTED_LANGS = ["en", "te", "hi", "kn"];
+    const LANG_LABELS = { en: "English", te: "తెలుగు", hi: "हिन्दी", kn: "ಕನ್ನಡ" };
+    const LANG_TO_LOCALE = { en: "en-US", te: "te-IN", hi: "hi-IN", kn: "kn-IN" };
+
+    const TRANSLATIONS = {
+      en: {
+        workspace_name: "Pulse Workspace",
+        workspace_sub: "Enterprise Cloud",
+        active_badge: "ACTIVE",
+        nav_all: "All Tasks",
+        nav_today: "Due Today",
+        nav_upcoming: "Upcoming",
+        nav_completed: "Completed",
+        projects_heading: "Projects",
+        all_projects: "All Projects",
+        proj_engineering: "Engineering",
+        proj_design: "Design",
+        proj_marketing: "Marketing",
+        proj_security: "Security",
+        proj_executive: "Executive",
+        proj_personal: "Personal",
+        backup: "Backup",
+        light: "Light",
+        dark: "Dark",
+        sign_out: "Sign Out",
+        search_placeholder: "Search tasks, descriptions, or tags... (Press /)",
+        view_list: "List",
+        view_board: "Board",
+        view_analytics: "Analytics",
+        all_priorities: "All Priorities",
+        prio_urgent: "Urgent",
+        prio_high: "High",
+        prio_medium: "Medium",
+        prio_low: "Low",
+        sort_due: "Sort: Due Date",
+        sort_prio: "Sort: Priority",
+        sort_title: "Sort: Alphabetical",
+        sort_created: "Sort: Created Date",
+        voice_task: "Voice Task",
+        new_task: "New Task",
+        google_sign_in: "Google Sign In",
+        sign_in: "Sign In",
+        personal_workspace: "Personal Workspace",
+        public_demo: "Public Demo Workspace",
+        sign_in_private: "(Sign in for private tasks)",
+        total_tasks: "Total Tasks",
+        completion: "Completion",
+        in_progress: "In Progress",
+        overdue: "Overdue",
+        clear_completed: "Clear {count} Completed",
+        empty_title: "All Clean & Organized!",
+        empty_desc: "No tasks matched your filter criteria or you've completed everything on this list.",
+        create_task: "Create Task",
+        due_today: "Today",
+        due_tomorrow: "Tomorrow",
+        no_due_date: "No due date",
+        status_todo: "To Do",
+        status_in_progress: "In Progress",
+        status_review: "In Review",
+        status_completed: "Completed",
+        edit_task: "Edit Task",
+        create_new_task: "Create New Task",
+        title_label: "Title *",
+        title_placeholder: "e.g. Implement Webhook Handlers",
+        desc_label: "Description",
+        desc_placeholder: "Add context, subtasks, or architecture details...",
+        project_label: "Project",
+        priority_label: "Priority",
+        status_label: "Status",
+        due_date_label: "Due Date",
+        save_task: "Save Task",
+        cancel: "Cancel",
+        confirm: "Confirm",
+        login_title: "Login to your Account",
+        register_title: "Create your Account",
+        forgot_title: "Reset your Password",
+        continue_google: "Continue with Google",
+        connecting_google: "Connecting to Google...",
+        or_email: "or continue with email",
+        email_placeholder: "Email",
+        password_placeholder: "Password",
+        confirm_password_placeholder: "Confirm Password",
+        forgot_password: "Forgot password?",
+        please_wait: "Please wait...",
+        sign_up: "Sign up",
+        no_account: "Don't have an account?",
+        have_account: "Already have an account?",
+        back_to_login: "← Back to standard Sign in",
+        google_note: "Official Google OAuth handled securely by Clerk. Choose any active Google account from your device.",
+        ai_settings_title: "Gemini AI Settings",
+        ai_settings_sub: "Free Google AI Studio Model Key",
+        ai_key_label: "Gemini API Key (Session Only)",
+        ai_clear: "Clear",
+        ai_test: "Test Key",
+        ai_save: "Save Key",
+        voice_title: "Personal Voice Assistant",
+        voice_listening: "🎙️ Listening ({lang})... speak naturally",
+        voice_speaking: "🔊 Speaking... (tap mic to interrupt)",
+        voice_confirming: "⚠️ Awaiting your confirmation (Yes / No)",
+        voice_error: "⚠️ Mic/network issue — tap mic to retry or type",
+        voice_idle: "Tap mic or type an instruction",
+        mic_privacy_title: "Microphone & Privacy:",
+        mic_privacy_desc: "Voice recognition uses your browser's speech service. Transcripts are not stored on PulseTask servers.",
+        allow_mic: "Allow Mic",
+        text_only: "Text Only",
+        toast_created: "Task created in Neon DB",
+        toast_updated: "Task updated",
+        toast_deleted: "Deleted \"{title}...\"",
+        toast_lang_saved: "Language updated",
+        err_AUTH_REQUIRED: "Authentication required. Please sign in.",
+        err_INVALID_CREDENTIALS: "Invalid email or password.",
+        err_EMAIL_ALREADY_REGISTERED: "This email is already registered. Please sign in.",
+        err_OAUTH_VERIFICATION_FAILED: "Google sign in could not be verified. Please try again.",
+        err_INVALID_RESET_TOKEN: "Invalid or expired password reset token.",
+        err_INVALID_REFRESH_TOKEN: "Your session expired. Please sign in again.",
+        err_RATE_LIMITED: "Too many requests. Please wait a moment and try again.",
+        err_FORBIDDEN: "You do not have permission for this action.",
+        err_NOT_FOUND: "Requested item was not found.",
+        err_VALIDATION_ERROR: "Please check your input and try again."
+      },
+      te: {
+        workspace_name: "పల్స్ వర్క్‌స్పేస్",
+        workspace_sub: "ఎంటర్‌ప్రైజ్ క్లౌడ్",
+        active_badge: "సక్రియం",
+        nav_all: "అన్ని పనులు",
+        nav_today: "నేటి పనులు",
+        nav_upcoming: "రాబోయేవి",
+        nav_completed: "పూర్తయినవి",
+        projects_heading: "ప్రాజెక్టులు",
+        all_projects: "అన్ని ప్రాజెక్టులు",
+        proj_engineering: "ఇంజనీరింగ్",
+        proj_design: "డిజైన్",
+        proj_marketing: "మార్కెటింగ్",
+        proj_security: "భద్రత",
+        proj_executive: "ఎగ్జిక్యూటివ్",
+        proj_personal: "వ్యక్తిగతం",
+        backup: "బ్యాకప్",
+        light: "లైట్",
+        dark: "డార్క్",
+        sign_out: "సైన్ అవుట్",
+        search_placeholder: "పనులు, వివరాలు లేదా ట్యాగ్‌లు వెతకండి... (/)",
+        view_list: "జాబితా",
+        view_board: "బోర్డు",
+        view_analytics: "విశ్లేషణ",
+        all_priorities: "అన్ని ప్రాధాన్యతలు",
+        prio_urgent: "అత్యవసరం",
+        prio_high: "అధికం",
+        prio_medium: "మధ్యస్థం",
+        prio_low: "తక్కువ",
+        sort_due: "క్రమం: గడువు తేదీ",
+        sort_prio: "క్రమం: ప్రాధాన్యత",
+        sort_title: "క్రమం: అక్షరక్రమం",
+        sort_created: "క్రమం: సృష్టించిన తేదీ",
+        voice_task: "వాయిస్ పని",
+        new_task: "కొత్త పని",
+        google_sign_in: "Google సైన్ ఇన్",
+        sign_in: "సైన్ ఇన్",
+        personal_workspace: "వ్యక్తిగత వర్క్‌స్పేస్",
+        public_demo: "పబ్లిక్ డెమో వర్క్‌స్పేస్",
+        sign_in_private: "(ప్రైవేట్ పనుల కోసం సైన్ ఇన్ చేయండి)",
+        total_tasks: "మొత్తం పనులు",
+        completion: "పూర్తి శాతం",
+        in_progress: "పురోగతిలో",
+        overdue: "గడువు మించినవి",
+        clear_completed: "పూర్తయిన {count} తొలగించు",
+        empty_title: "అంతా శుభ్రంగా & క్రమంగా ఉంది!",
+        empty_desc: "మీ ఫిల్టర్‌కు సరిపోయే పనులు లేవు లేదా ఈ జాబితాలోని పనులన్నీ పూర్తయ్యాయి.",
+        create_task: "పని సృష్టించు",
+        due_today: "ఈ రోజు",
+        due_tomorrow: "రేపు",
+        no_due_date: "గడువు తేదీ లేదు",
+        status_todo: "చేయవలసినవి",
+        status_in_progress: "పురోగతిలో",
+        status_review: "సమీక్షలో",
+        status_completed: "పూర్తయింది",
+        edit_task: "పనిని సవరించు",
+        create_new_task: "కొత్త పనిని సృష్టించు",
+        title_label: "శీర్షిక *",
+        title_placeholder: "ఉదా. వెబ్‌హుక్ హ్యాండ్లర్లు రూపొందించడం",
+        desc_label: "వివరణ",
+        desc_placeholder: "వివరాలు లేదా ఉప-పనులు జోడించండి...",
+        project_label: "ప్రాజెక్ట్",
+        priority_label: "ప్రాధాన్యత",
+        status_label: "స్థితి",
+        due_date_label: "గడువు తేదీ",
+        save_task: "పనిని సేవ్ చేయి",
+        cancel: "రద్దు చేయి",
+        confirm: "నిర్ధారించు",
+        login_title: "మీ ఖాతాలోకి లాగిన్ అవ్వండి",
+        register_title: "మీ ఖాతాను సృష్టించండి",
+        forgot_title: "పాస్‌వర్డ్ రీసెట్ చేయండి",
+        continue_google: "Google తో కొనసాగండి",
+        connecting_google: "Google కి కనెక్ట్ అవుతోంది...",
+        or_email: "లేదా ఇమెయిల్‌తో కొనసాగండి",
+        email_placeholder: "ఇమెయిల్",
+        password_placeholder: "పాస్‌వర్డ్",
+        confirm_password_placeholder: "పాస్‌వర్డ్ నిర్ధారించండి",
+        forgot_password: "పాస్‌వర్డ్ మర్చిపోయారా?",
+        please_wait: "దయచేసి వేచి ఉండండి...",
+        sign_up: "సైన్ అప్",
+        no_account: "ఖాతా లేదా?",
+        have_account: "ఇప్పటికే ఖాతా ఉందా?",
+        back_to_login: "← సాధారణ సైన్ ఇన్‌కు తిరిగి వెళ్ళండి",
+        google_note: "Clerk ద్వారా సురక్షితమైన అధికారిక Google OAuth. మీ పరికరంలోని ఏదైనా Google ఖాతాను ఎంచుకోండి.",
+        ai_settings_title: "Gemini AI సెట్టింగ్‌లు",
+        ai_settings_sub: "ఉచిత Google AI Studio మోడల్ కీ",
+        ai_key_label: "Gemini API కీ (సెషన్ మాత్రమే)",
+        ai_clear: "క్లియర్",
+        ai_test: "కీ పరీక్షించు",
+        ai_save: "కీ సేవ్ చేయి",
+        voice_title: "వ్యక్తిగత వాయిస్ అసిస్టెంట్",
+        voice_listening: "🎙️ వింటోంది ({lang})... సహజంగా మాట్లాడండి",
+        voice_speaking: "🔊 మాట్లాడుతోంది... (ఆపడానికి మైక్ నొక్కండి)",
+        voice_confirming: "⚠️ మీ నిర్ధారణ కోసం వేచి ఉంది (Yes / No)",
+        voice_error: "⚠️ మైక్/నెట్‌వర్క్ లోపం — మళ్ళీ ప్రయత్నించండి లేదా టైప్ చేయండి",
+        voice_idle: "మైక్ నొక్కండి లేదా సూచన టైప్ చేయండి",
+        mic_privacy_title: "మైక్రోఫోన్ & గోప్యత:",
+        mic_privacy_desc: "వాయిస్ గుర్తింపు మీ బ్రౌజర్ స్పీచ్ సేవను ఉపయోగిస్తుంది. ట్రాన్‌స్క్రిప్ట్‌లు PulseTask సర్వర్‌లలో సేవ్ చేయబడవు.",
+        allow_mic: "మైక్ అనుమతించు",
+        text_only: "టెక్స్ట్ మాత్రమే",
+        toast_created: "Neon DB లో పని సృష్టించబడింది",
+        toast_updated: "పని నవీకరించబడింది",
+        toast_deleted: "\"{title}...\" తొలగించబడింది",
+        toast_lang_saved: "భాష మార్చబడింది",
+        err_AUTH_REQUIRED: "ధృవీకరణ అవసరం. దయచేసి సైన్ ఇన్ చేయండి.",
+        err_INVALID_CREDENTIALS: "చెల్లని ఇమెయిల్ లేదా పాస్‌వర్డ్.",
+        err_EMAIL_ALREADY_REGISTERED: "ఈ ఇమెయిల్ ఇప్పటికే నమోదైంది. దయచేసి సైన్ ఇన్ చేయండి.",
+        err_OAUTH_VERIFICATION_FAILED: "Google సైన్ ఇన్ ధృవీకరించబడలేదు. దయచేసి మళ్ళీ ప్రయత్నించండి.",
+        err_INVALID_RESET_TOKEN: "చెల్లని లేదా గడువు ముగిసిన రీసెట్ టోకెన్.",
+        err_INVALID_REFRESH_TOKEN: "మీ సెషన్ గడువు ముగిసింది. దయచేసి మళ్ళీ సైన్ ఇన్ చేయండి.",
+        err_RATE_LIMITED: "చాలా అభ్యర్థనలు. దయచేసి కొద్దిసేపు ఆగి మళ్ళీ ప్రయత్నించండి.",
+        err_FORBIDDEN: "ఈ చర్యకు మీకు అనుమతి లేదు.",
+        err_NOT_FOUND: "కోరిన అంశం కనుగొనబడలేదు.",
+        err_VALIDATION_ERROR: "దయచేసి మీ ఇన్‌పుట్‌ను తనిఖీ చేసి మళ్ళీ ప్రయత్నించండి."
+      },
+      hi: {
+        workspace_name: "पल्स वर्कस्पेस",
+        workspace_sub: "एंटरप्राइज़ क्लाउड",
+        active_badge: "सक्रिय",
+        nav_all: "सभी कार्य",
+        nav_today: "आज के कार्य",
+        nav_upcoming: "आगामी",
+        nav_completed: "पूर्ण",
+        projects_heading: "प्रोजेक्ट्स",
+        all_projects: "सभी प्रोजेक्ट्स",
+        proj_engineering: "इंजीनियरिंग",
+        proj_design: "डिज़ाइन",
+        proj_marketing: "मार्केटिंग",
+        proj_security: "सुरक्षा",
+        proj_executive: "एग्ज़ीक्यूटिव",
+        proj_personal: "व्यक्तिगत",
+        backup: "बैकअप",
+        light: "लाइट",
+        dark: "डार्क",
+        sign_out: "साइन आउट",
+        search_placeholder: "कार्य, विवरण या टैग खोजें... (/)",
+        view_list: "सूची",
+        view_board: "बोर्ड",
+        view_analytics: "विश्लेषण",
+        all_priorities: "सभी प्राथमिकताएं",
+        prio_urgent: "अत्यावश्यक",
+        prio_high: "उच्च",
+        prio_medium: "मध्यम",
+        prio_low: "कम",
+        sort_due: "क्रम: नियत तिथि",
+        sort_prio: "क्रम: प्राथमिकता",
+        sort_title: "क्रम: वर्णमाला",
+        sort_created: "क्रम: निर्माण तिथि",
+        voice_task: "वॉइस कार्य",
+        new_task: "नया कार्य",
+        google_sign_in: "Google साइन इन",
+        sign_in: "साइन इन",
+        personal_workspace: "व्यक्तिगत वर्कस्पेस",
+        public_demo: "पब्लिक डेमो वर्कस्पेस",
+        sign_in_private: "(निजी कार्यों के लिए साइन इन करें)",
+        total_tasks: "कुल कार्य",
+        completion: "पूर्णता",
+        in_progress: "प्रगति में",
+        overdue: "समय से अधिक",
+        clear_completed: "पूर्ण {count} हटाएं",
+        empty_title: "सब कुछ साफ़ और व्यवस्थित है!",
+        empty_desc: "आपके फ़िल्टर से कोई कार्य मेल नहीं खाया या आपने इस सूची के सभी कार्य पूरे कर लिए हैं।",
+        create_task: "कार्य बनाएं",
+        due_today: "आज",
+        due_tomorrow: "कल",
+        no_due_date: "कोई नियत तिथि नहीं",
+        status_todo: "करना है",
+        status_in_progress: "प्रगति में",
+        status_review: "समीक्षा में",
+        status_completed: "पूर्ण",
+        edit_task: "कार्य संपादित करें",
+        create_new_task: "नया कार्य बनाएं",
+        title_label: "शीर्षक *",
+        title_placeholder: "उदा. वेबहुक हैंडलर लागू करें",
+        desc_label: "विवरण",
+        desc_placeholder: "विवरण या उप-कार्य जोड़ें...",
+        project_label: "प्रोजेक्ट",
+        priority_label: "प्राथमिकता",
+        status_label: "स्थिति",
+        due_date_label: "नियत तिथि",
+        save_task: "कार्य सहेजें",
+        cancel: "रद्द करें",
+        confirm: "पुष्टि करें",
+        login_title: "अपने खाते में लॉगिन करें",
+        register_title: "अपना खाता बनाएं",
+        forgot_title: "पासवर्ड रीसेट करें",
+        continue_google: "Google के साथ जारी रखें",
+        connecting_google: "Google से जुड़ रहा है...",
+        or_email: "या ईमेल से जारी रखें",
+        email_placeholder: "ईमेल",
+        password_placeholder: "पासवर्ड",
+        confirm_password_placeholder: "पासवर्ड की पुष्टि करें",
+        forgot_password: "पासवर्ड भूल गए?",
+        please_wait: "कृपया प्रतीक्षा करें...",
+        sign_up: "साइन अप",
+        no_account: "खाता नहीं है?",
+        have_account: "पहले से खाता है?",
+        back_to_login: "← मानक साइन इन पर वापस जाएं",
+        google_note: "Clerk द्वारा सुरक्षित आधिकारिक Google OAuth। अपने डिवाइस से कोई भी Google खाता चुनें।",
+        ai_settings_title: "Gemini AI सेटिंग्स",
+        ai_settings_sub: "मुफ़्त Google AI Studio मॉडल कुंजी",
+        ai_key_label: "Gemini API कुंजी (केवल सत्र)",
+        ai_clear: "साफ़ करें",
+        ai_test: "कुंजी जांचें",
+        ai_save: "कुंजी सहेजें",
+        voice_title: "व्यक्तिगत वॉइस असिस्टेंट",
+        voice_listening: "🎙️ सुन रहा है ({lang})... स्वाभाविक रूप से बोलें",
+        voice_speaking: "🔊 बोल रहा है... (रोकने के लिए माइक दबाएं)",
+        voice_confirming: "⚠️ आपकी पुष्टि की प्रतीक्षा है (Yes / No)",
+        voice_error: "⚠️ माइक/नेटवर्क त्रुटि — पुनः प्रयास करें या टाइप करें",
+        voice_idle: "माइक दबाएं या निर्देश टाइप करें",
+        mic_privacy_title: "माइक्रोफ़ोन और गोपनीयता:",
+        mic_privacy_desc: "वॉइस पहचान आपके ब्राउज़र की स्पीच सेवा का उपयोग करती है। ट्रांसक्रिप्ट PulseTask सर्वर पर सहेजे नहीं जाते।",
+        allow_mic: "माइक अनुमति दें",
+        text_only: "केवल टेक्स्ट",
+        toast_created: "Neon DB में कार्य बनाया गया",
+        toast_updated: "कार्य अपडेट किया गया",
+        toast_deleted: "\"{title}...\" हटाया गया",
+        toast_lang_saved: "भाषा अपडेट की गई",
+        err_AUTH_REQUIRED: "प्रमाणीकरण आवश्यक है। कृपया साइन इन करें।",
+        err_INVALID_CREDENTIALS: "अमान्य ईमेल या पासवर्ड।",
+        err_EMAIL_ALREADY_REGISTERED: "यह ईमेल पहले से पंजीकृत है। कृपया साइन इन करें।",
+        err_OAUTH_VERIFICATION_FAILED: "Google साइन इन सत्यापित नहीं हो सका। कृपया पुनः प्रयास करें।",
+        err_INVALID_RESET_TOKEN: "अमान्य या समाप्त पासवर्ड रीसेट टोकन।",
+        err_INVALID_REFRESH_TOKEN: "आपका सत्र समाप्त हो गया है। कृपया पुनः साइन इन करें।",
+        err_RATE_LIMITED: "बहुत अधिक अनुरोध। कृपया थोड़ी देर प्रतीक्षा करें।",
+        err_FORBIDDEN: "आपको इस कार्रवाई की अनुमति नहीं है।",
+        err_NOT_FOUND: "अनुरोधित आइटम नहीं मिला।",
+        err_VALIDATION_ERROR: "कृपया अपना इनपुट जांचें और पुनः प्रयास करें।"
+      },
+      kn: {
+        workspace_name: "ಪಲ್ಸ್ ವರ್ಕ್‌ಸ್ಪೇಸ್",
+        workspace_sub: "ಎಂಟರ್‌ಪ್ರೈಸ್ ಕ್ಲೌಡ್",
+        active_badge: "ಸಕ್ರಿಯ",
+        nav_all: "ಎಲ್ಲಾ ಕಾರ್ಯಗಳು",
+        nav_today: "ಇಂದಿನ ಕಾರ್ಯಗಳು",
+        nav_upcoming: "ಮುಂಬರುವವು",
+        nav_completed: "ಪೂರ್ಣಗೊಂಡವು",
+        projects_heading: "ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು",
+        all_projects: "ಎಲ್ಲಾ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು",
+        proj_engineering: "ಎಂಜಿನಿಯರಿಂಗ್",
+        proj_design: "ವಿನ್ಯಾಸ",
+        proj_marketing: "ಮಾರ್ಕೆಟಿಂಗ್",
+        proj_security: "ಭದ್ರತೆ",
+        proj_executive: "ಕಾರ್ಯನಿರ್ವಾಹಕ",
+        proj_personal: "ವೈಯಕ್ತಿಕ",
+        backup: "ಬ್ಯಾಕಪ್",
+        light: "ಲೈಟ್",
+        dark: "ಡಾರ್ಕ್",
+        sign_out: "ಸೈನ್ ಔಟ್",
+        search_placeholder: "ಕಾರ್ಯಗಳು, ವಿವರಣೆ ಅಥವಾ ಟ್ಯಾಗ್ ಹುಡುಕಿ... (/)",
+        view_list: "ಪಟ್ಟಿ",
+        view_board: "ಬೋರ್ಡ್",
+        view_analytics: "ವಿಶ್ಲೇಷಣೆ",
+        all_priorities: "ಎಲ್ಲಾ ಆದ್ಯತೆಗಳು",
+        prio_urgent: "ತುರ್ತು",
+        prio_high: "ಹೆಚ್ಚು",
+        prio_medium: "ಮಧ್ಯಮ",
+        prio_low: "ಕಡಿಮೆ",
+        sort_due: "ಕ್ರಮ: ಗಡುವು ದಿನಾಂಕ",
+        sort_prio: "ಕ್ರಮ: ಆದ್ಯತೆ",
+        sort_title: "ಕ್ರಮ: ವರ್ಣಮಾಲೆ",
+        sort_created: "ಕ್ರಮ: ರಚಿಸಿದ ದಿನಾಂಕ",
+        voice_task: "ಧ್ವನಿ ಕಾರ್ಯ",
+        new_task: "ಹೊಸ ಕಾರ್ಯ",
+        google_sign_in: "Google ಸೈನ್ ಇನ್",
+        sign_in: "ಸೈನ್ ಇನ್",
+        personal_workspace: "ವೈಯಕ್ತಿಕ ವರ್ಕ್‌ಸ್ಪೇಸ್",
+        public_demo: "ಸಾರ್ವಜನಿಕ ಡೆಮೊ ವರ್ಕ್‌ಸ್ಪೇಸ್",
+        sign_in_private: "(ಖಾಸಗಿ ಕಾರ್ಯಗಳಿಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ)",
+        total_tasks: "ಒಟ್ಟು ಕಾರ್ಯಗಳು",
+        completion: "ಪೂರ್ಣತೆ",
+        in_progress: "ಪ್ರಗತಿಯಲ್ಲಿದೆ",
+        overdue: "ಗಡುವು ಮೀರಿದೆ",
+        clear_completed: "ಪೂರ್ಣಗೊಂಡ {count} ತೆಗೆದುಹಾಕಿ",
+        empty_title: "ಎಲ್ಲವೂ ಸ್ವಚ್ಛ ಮತ್ತು ವ್ಯವಸ್ಥಿತವಾಗಿದೆ!",
+        empty_desc: "ನಿಮ್ಮ ಫಿಲ್ಟರ್‌ಗೆ ಯಾವುದೇ ಕಾರ್ಯಗಳು ಹೊಂದಿಕೆಯಾಗಿಲ್ಲ ಅಥವಾ ಪಟ್ಟಿಯ ಎಲ್ಲಾ ಕಾರ್ಯಗಳು ಪೂರ್ಣಗೊಂಡಿವೆ.",
+        create_task: "ಕಾರ್ಯ ರಚಿಸಿ",
+        due_today: "ಇಂದು",
+        due_tomorrow: "ನಾಳೆ",
+        no_due_date: "ಗಡುವು ದಿನಾಂಕವಿಲ್ಲ",
+        status_todo: "ಮಾಡಬೇಕಾದದ್ದು",
+        status_in_progress: "ಪ್ರಗತಿಯಲ್ಲಿದೆ",
+        status_review: "ಪರಿಶೀಲನೆಯಲ್ಲಿ",
+        status_completed: "ಪೂರ್ಣಗೊಂಡಿದೆ",
+        edit_task: "ಕಾರ್ಯ ಸಂಪಾದಿಸಿ",
+        create_new_task: "ಹೊಸ ಕಾರ್ಯ ರಚಿಸಿ",
+        title_label: "ಶೀರ್ಷಿಕೆ *",
+        title_placeholder: "ಉದಾ. ವೆಬ್‌ಹುಕ್ ಹ್ಯಾಂಡ್ಲರ್ ಸೇರಿಸಿ",
+        desc_label: "ವಿವರಣೆ",
+        desc_placeholder: "ವಿವರಗಳು ಅಥವಾ ಉಪ-ಕಾರ್ಯಗಳನ್ನು ಸೇರಿಸಿ...",
+        project_label: "ಪ್ರಾಜೆಕ್ಟ್",
+        priority_label: "ಆದ್ಯತೆ",
+        status_label: "ಸ್ಥಿತಿ",
+        due_date_label: "ಗಡುವು ದಿನಾಂಕ",
+        save_task: "ಕಾರ್ಯ ಉಳಿಸಿ",
+        cancel: "ರದ್ದುಮಾಡಿ",
+        confirm: "ದೃಢೀಕರಿಸಿ",
+        login_title: "ನಿಮ್ಮ ಖಾತೆಗೆ ಲಾಗಿನ್ ಆಗಿ",
+        register_title: "ನಿಮ್ಮ ಖಾತೆಯನ್ನು ರಚಿಸಿ",
+        forgot_title: "ಪಾಸ್‌ವರ್ಡ್ ಮರುಹೊಂದಿಸಿ",
+        continue_google: "Google ಜೊತೆ ಮುಂದುವರಿಸಿ",
+        connecting_google: "Google ಗೆ ಸಂಪರ್ಕಿಸಲಾಗುತ್ತಿದೆ...",
+        or_email: "ಅಥವಾ ಇಮೇಲ್‌ನೊಂದಿಗೆ ಮುಂದುವರಿಸಿ",
+        email_placeholder: "ಇಮೇಲ್",
+        password_placeholder: "ಪಾಸ್‌ವರ್ಡ್",
+        confirm_password_placeholder: "ಪಾಸ್‌ವರ್ಡ್ ದೃಢೀಕರಿಸಿ",
+        forgot_password: "ಪಾಸ್‌ವರ್ಡ್ ಮರೆತಿದ್ದೀರಾ?",
+        please_wait: "ದಯವಿಟ್ಟು ನಿರೀಕ್ಷಿಸಿ...",
+        sign_up: "ಸೈನ್ ಅಪ್",
+        no_account: "ಖಾತೆ ಇಲ್ಲವೇ?",
+        have_account: "ಈಗಾಗಲೇ ಖಾತೆ ಇದೆಯೇ?",
+        back_to_login: "← ಸಾಮಾನ್ಯ ಸೈನ್ ಇನ್‌ಗೆ ಹಿಂತಿರುಗಿ",
+        google_note: "Clerk ಮೂಲಕ ಸುರಕ್ಷಿತ ಅಧಿಕೃತ Google OAuth. ನಿಮ್ಮ ಸಾಧನದಿಂದ ಯಾವುದೇ Google ಖಾತೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+        ai_settings_title: "Gemini AI ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
+        ai_settings_sub: "ಉಚಿತ Google AI Studio ಮಾಡೆಲ್ ಕೀ",
+        ai_key_label: "Gemini API ಕೀ (ಸೆಷನ್ ಮಾತ್ರ)",
+        ai_clear: "ತೆರವುಗೊಳಿಸಿ",
+        ai_test: "ಕೀ ಪರೀಕ್ಷಿಸಿ",
+        ai_save: "ಕೀ ಉಳಿಸಿ",
+        voice_title: "ವೈಯಕ್ತಿಕ ಧ್ವನಿ ಸಹಾಯಕ",
+        voice_listening: "🎙️ ಆಲಿಸುತ್ತಿದೆ ({lang})... ಸಹಜವಾಗಿ ಮಾತನಾಡಿ",
+        voice_speaking: "🔊 ಮಾತನಾಡುತ್ತಿದೆ... (ನಿಲ್ಲಿಸಲು ಮೈಕ್ ಒತ್ತಿ)",
+        voice_confirming: "⚠️ ನಿಮ್ಮ ದೃಢೀಕರಣಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದೆ (Yes / No)",
+        voice_error: "⚠️ ಮೈಕ್/ನೆಟ್‌ವರ್ಕ್ ದೋಷ — ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ",
+        voice_idle: "ಮೈಕ್ ಒತ್ತಿ ಅಥವಾ ಸೂಚನೆ ಟೈಪ್ ಮಾಡಿ",
+        mic_privacy_title: "ಮೈಕ್ರೋಫೋನ್ ಮತ್ತು ಗೌಪ್ಯತೆ:",
+        mic_privacy_desc: "ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನ ಸ್ಪೀಚ್ ಸೇವೆಯನ್ನು ಬಳಸುತ್ತದೆ. ಟ್ರಾನ್ಸ್‌ಕ್ರಿಪ್ಟ್‌ಗಳನ್ನು PulseTask ಸರ್ವರ್‌ಗಳಲ್ಲಿ ಉಳಿಸಲಾಗುವುದಿಲ್ಲ.",
+        allow_mic: "ಮೈಕ್ ಅನುಮತಿಸಿ",
+        text_only: "ಪಠ್ಯ ಮಾತ್ರ",
+        toast_created: "Neon DB ನಲ್ಲಿ ಕಾರ್ಯ ರಚಿಸಲಾಗಿದೆ",
+        toast_updated: "ಕಾರ್ಯ ನವೀಕರಿಸಲಾಗಿದೆ",
+        toast_deleted: "\"{title}...\" ಅಳಿಸಲಾಗಿದೆ",
+        toast_lang_saved: "ಭಾಷೆ ನವೀಕರಿಸಲಾಗಿದೆ",
+        err_AUTH_REQUIRED: "ದೃಢೀಕರಣ ಅಗತ್ಯವಿದೆ. ದಯವಿಟ್ಟು ಸೈನ್ ಇನ್ ಮಾಡಿ.",
+        err_INVALID_CREDENTIALS: "ಅಮಾನ್ಯ ಇಮೇಲ್ ಅಥವಾ ಪಾಸ್‌ವರ್ಡ್.",
+        err_EMAIL_ALREADY_REGISTERED: "ಈ ಇಮೇಲ್ ಈಗಾಗಲೇ ನೋಂದಾಯಿತವಾಗಿದೆ. ದಯವಿಟ್ಟು ಸೈನ್ ಇನ್ ಮಾಡಿ.",
+        err_OAUTH_VERIFICATION_FAILED: "Google ಸೈನ್ ಇನ್ ದೃಢೀಕರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+        err_INVALID_RESET_TOKEN: "ಅಮಾನ್ಯ ಅಥವಾ ಅವಧಿ ಮೀರಿದ ರೀಸೆಟ್ ಟೋಕನ್.",
+        err_INVALID_REFRESH_TOKEN: "ನಿಮ್ಮ ಸೆಷನ್ ಅವಧಿ ಮುಗಿದಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.",
+        err_RATE_LIMITED: "ಹಲವು ವಿನಂತಿಗಳು. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯ ಕಾಯಿರಿ.",
+        err_FORBIDDEN: "ಈ ಕ್ರಿಯೆಗೆ ನಿಮಗೆ ಅನುಮತಿ ಇಲ್ಲ.",
+        err_NOT_FOUND: "ಕೇಳಿದ ಅಂಶ ಕಂಡುಬಂದಿಲ್ಲ.",
+        err_VALIDATION_ERROR: "ದಯವಿಟ್ಟು ನಿಮ್ಮ ಇನ್‌ಪುಟ್ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+      }
+    };
+
+    const I18nContext = createContext({
+      lang: "en",
+      setLang: () => {},
+      t: (k) => k,
+      formatNum: (n) => String(n),
+      formatDueDate: (d) => d || "",
+      localizeError: (e, f) => f || "Error"
+    });
+
+    function detectInitialLang() {
+      try {
+        const saved = localStorage.getItem("pulsetask_ui_lang");
+        if (saved && SUPPORTED_LANGS.includes(saved)) return saved;
+        const nav = (navigator.language || "en").toLowerCase().split("-")[0];
+        if (SUPPORTED_LANGS.includes(nav)) return nav;
+      } catch (_) {}
+      return "en";
+    }
+
+    function useI18n() {
+      return useContext(I18nContext);
+    }
+
+    function LanguageSwitcher({ className = "" }) {
+      const { lang, setLang } = useI18n();
+      return (
+        <select
+          aria-label="UI Language"
+          value={lang}
+          onChange={(e) => setLang(e.target.value)}
+          className={`bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded-xl border border-slate-200/70 dark:border-slate-700/70 outline-none cursor-pointer ${className}`}
+        >
+          {SUPPORTED_LANGS.map((code) => (
+            <option key={code} value={code}>{LANG_LABELS[code]}</option>
+          ))}
+        </select>
+      );
+    }
 
     // --- ICONS (SVG helpers) ---
     const Icon = ({ name, className = "w-5 h-5", ...props }) => {
@@ -321,6 +829,53 @@
       : "/api";
 
     function App() {
+      const [uiLang, setUiLang] = useState(detectInitialLang);
+
+      useEffect(() => {
+        document.documentElement.lang = uiLang;
+      }, [uiLang]);
+
+      const t = (key, vars = {}) => {
+        const dict = TRANSLATIONS[uiLang] || TRANSLATIONS.en;
+        let str = dict[key];
+        if (str === undefined) {
+          if (uiLang !== "en") console.warn(`[i18n] Missing key "${key}" for "${uiLang}"`);
+          str = TRANSLATIONS.en[key] !== undefined ? TRANSLATIONS.en[key] : key;
+        }
+        return String(str).replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? String(vars[k]) : `{${k}}`));
+      };
+
+      const formatNum = (n) => {
+        try {
+          return new Intl.NumberFormat(LANG_TO_LOCALE[uiLang] || "en-US").format(n);
+        } catch (_) {
+          return String(n);
+        }
+      };
+
+      const formatDueDate = (dateStr) => {
+        if (!dateStr) return t("no_due_date");
+        const todayStr = formatLocalDate(new Date());
+        const tmr = new Date();
+        tmr.setDate(tmr.getDate() + 1);
+        const tmrStr = formatLocalDate(tmr);
+        if (dateStr === todayStr) return t("due_today");
+        if (dateStr === tmrStr) return t("due_tomorrow");
+        try {
+          return new Intl.DateTimeFormat(LANG_TO_LOCALE[uiLang] || "en-US", { month: "short", day: "numeric" }).format(new Date(dateStr + "T00:00:00"));
+        } catch (_) {
+          return dateStr;
+        }
+      };
+
+      const localizeError = (errData, fallback) => {
+        const code = errData && errData.errorCode;
+        if (code && TRANSLATIONS.en[`err_${code}`]) {
+          return t(`err_${code}`);
+        }
+        return (errData && errData.detail) || fallback || t("err_VALIDATION_ERROR");
+      };
+
       // User Authentication State
       const [currentUser, setCurrentUser] = useState(() => {
         try {
@@ -361,6 +916,31 @@
         }
         return headers;
       };
+
+      const setLang = async (nextLang) => {
+        if (!SUPPORTED_LANGS.includes(nextLang)) return;
+        setUiLang(nextLang);
+        try {
+          localStorage.setItem("pulsetask_ui_lang", nextLang);
+          if (localStorage.getItem("pulsetask_voice_lang_override") !== "1") {
+            localStorage.setItem("pulsetask_voice_lang", LANG_TO_LOCALE[nextLang] || "en-US");
+          }
+        } catch (_) {}
+        if (currentUser && (localStorage.getItem("pulsetask_token") || authToken)) {
+          try {
+            await fetch(`${API_BASE}/auth/preferences`, {
+              method: "PATCH",
+              headers: getAuthHeaders(),
+              body: JSON.stringify({ preferredLang: nextLang }),
+            });
+          } catch (_) {}
+        }
+      };
+
+      const i18nValue = useMemo(
+        () => ({ lang: uiLang, setLang, t, formatNum, formatDueDate, localizeError }),
+        [uiLang, currentUser, authToken]
+      );
 
       const getTaskCacheKey = (userObj) => (userObj && userObj.id ? `pulsetask_tasks_${userObj.id}` : "pulsetask_tasks_guest");
 
@@ -1008,7 +1588,11 @@
       // MANDATORY LOGIN GATE: If user is not logged in, show login card directly!
       if (!currentUser) {
         return (
-          <div className="min-h-screen bg-slate-100 dark:bg-[#0b0f19] flex flex-col items-center justify-center p-4">
+          <I18nContext.Provider value={i18nValue}>
+          <div className="min-h-screen bg-slate-100 dark:bg-[#0b0f19] flex flex-col items-center justify-center p-4 relative">
+            <div className="absolute top-4 right-4">
+              <LanguageSwitcher />
+            </div>
             <div className="flex items-center space-x-2.5 mb-6">
               <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-brand-600 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-brand-500/30">
                 <Icon name="sparkles" className="w-5 h-5" />
@@ -1024,7 +1608,13 @@
               isMandatory={true}
               initialMode={authMode}
               onClose={() => {}}
-              onAuthSuccess={handleAuthSuccess}
+              onAuthSuccess={(data) => {
+                if (data?.user?.preferredLang && SUPPORTED_LANGS.includes(data.user.preferredLang)) {
+                  setUiLang(data.user.preferredLang);
+                  try { localStorage.setItem("pulsetask_ui_lang", data.user.preferredLang); } catch (_) {}
+                }
+                handleAuthSuccess(data);
+              }}
             />
 
             {toastMessage && (
@@ -1034,10 +1624,12 @@
               </div>
             )}
           </div>
+          </I18nContext.Provider>
         );
       }
 
       return (
+        <I18nContext.Provider value={i18nValue}>
         <div className="flex h-screen overflow-hidden bg-slate-50 dark:bg-[#0b0f19]">
 
           {/* ===================== SIDEBAR ===================== */}
@@ -1077,15 +1669,15 @@
                       </div>
                       <div className="text-left">
                         <div className="text-xs font-semibold text-slate-900 dark:text-white leading-tight truncate max-w-[110px]">
-                          Pulse Workspace
+                          {t("workspace_name")}
                         </div>
                         <div className="text-[10px] text-slate-400 truncate max-w-[110px]">
-                          Enterprise Cloud
+                          {t("workspace_sub")}
                         </div>
                       </div>
                     </div>
                     <span className="px-1.5 py-0.5 text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 rounded uppercase">
-                      ACTIVE
+                      {t("active_badge")}
                     </span>
                   </div>
                 </div>
@@ -1094,10 +1686,10 @@
               {/* Main Navigation Views */}
               <div className="px-3 py-2 space-y-1">
                 {[
-                  { id: "all", label: "All Tasks", icon: "inbox", count: stats.total },
-                  { id: "today", label: "Due Today", icon: "calendar", count: tasks.filter(t => t.dueDate === formatLocalDate(new Date())).length },
-                  { id: "upcoming", label: "Upcoming", icon: "clock", count: tasks.filter(t => t.dueDate && t.dueDate > formatLocalDate(new Date())).length },
-                  { id: "completed", label: "Completed", icon: "checkCircle", count: stats.completed },
+                  { id: "all", label: t("nav_all"), icon: "inbox", count: stats.total },
+                  { id: "today", label: t("nav_today"), icon: "calendar", count: tasks.filter(t => t.dueDate === formatLocalDate(new Date())).length },
+                  { id: "upcoming", label: t("nav_upcoming"), icon: "clock", count: tasks.filter(t => t.dueDate && t.dueDate > formatLocalDate(new Date())).length },
+                  { id: "completed", label: t("nav_completed"), icon: "checkCircle", count: stats.completed },
                 ].map(item => (
                   <button
                     key={item.id}
@@ -1118,7 +1710,7 @@
                           ? "bg-brand-200/60 dark:bg-brand-900 text-brand-800 dark:text-brand-200"
                           : "bg-slate-100 dark:bg-slate-800 text-slate-500"
                       }`}>
-                        {item.count}
+                        {formatNum(item.count)}
                       </span>
                     )}
                   </button>
@@ -1129,7 +1721,7 @@
               {isSidebarOpen && (
                 <div className="px-3 pt-5 pb-2">
                   <div className="flex items-center justify-between px-3 mb-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Projects</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">{t("projects_heading")}</span>
                     <button 
                       onClick={() => { setEditingTask(null); setIsModalOpen(true); }}
                       className="text-slate-400 hover:text-brand-600 dark:hover:text-brand-400"
@@ -1168,7 +1760,7 @@
                     title="Export Backup"
                   >
                     <Icon name="download" className="w-3.5 h-3.5" />
-                    <span>Backup</span>
+                    <span>{t("backup")}</span>
                   </button>
                 )}
                 <button
@@ -1177,7 +1769,7 @@
                   title="Toggle Theme"
                 >
                   <Icon name={isDarkMode ? "sun" : "moon"} className="w-4 h-4 text-amber-500" />
-                  {isSidebarOpen && <span className="text-xs">{isDarkMode ? "Light" : "Dark"}</span>}
+                  {isSidebarOpen && <span className="text-xs">{isDarkMode ? t("light") : t("dark")}</span>}
                 </button>
               </div>
 
@@ -1221,7 +1813,7 @@
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search tasks, descriptions, or tags... (Press /)"
+                    placeholder={t("search_placeholder")}
                     className="w-full bg-slate-100 dark:bg-slate-800/80 text-sm text-slate-900 dark:text-slate-100 pl-10 pr-4 py-2 rounded-xl border border-transparent focus:border-brand-500 focus:bg-white dark:focus:bg-[#0b0f19] outline-none transition-all placeholder:text-slate-400"
                   />
                   {searchQuery && (
@@ -1245,7 +1837,7 @@
                     }`}
                   >
                     <Icon name="list" className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">List</span>
+                    <span className="hidden sm:inline">{t("view_list")}</span>
                   </button>
                   <button
                     onClick={() => setActiveView("kanban")}
@@ -1256,7 +1848,7 @@
                     }`}
                   >
                     <Icon name="kanban" className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Board</span>
+                    <span className="hidden sm:inline">{t("view_board")}</span>
                   </button>
                   <button
                     onClick={() => setActiveView("analytics")}
@@ -1267,9 +1859,12 @@
                     }`}
                   >
                     <Icon name="chart" className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Analytics</span>
+                    <span className="hidden sm:inline">{t("view_analytics")}</span>
                   </button>
                 </div>
+
+                {/* UI Language Switcher */}
+                <LanguageSwitcher />
 
                 {/* Priority Filter */}
                 <select
@@ -1277,11 +1872,11 @@
                   onChange={(e) => setPriorityFilter(e.target.value)}
                   className="bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 px-2.5 py-1.5 rounded-xl border border-slate-200/60 dark:border-slate-700/60 outline-none hidden md:block"
                 >
-                  <option value="all">All Priorities</option>
-                  <option value="urgent">Urgent</option>
-                  <option value="high">High</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
+                  <option value="all">{t("all_priorities")}</option>
+                  <option value="urgent">{t("prio_urgent")}</option>
+                  <option value="high">{t("prio_high")}</option>
+                  <option value="medium">{t("prio_medium")}</option>
+                  <option value="low">{t("prio_low")}</option>
                 </select>
 
                 {/* Sort Option */}
@@ -1290,20 +1885,20 @@
                   onChange={(e) => setSortBy(e.target.value)}
                   className="bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 px-2.5 py-1.5 rounded-xl border border-slate-200/60 dark:border-slate-700/60 outline-none hidden lg:block"
                 >
-                  <option value="dueDate">Sort: Due Date</option>
-                  <option value="priority">Sort: Priority</option>
-                  <option value="title">Sort: Alphabetical</option>
-                  <option value="createdAt">Sort: Created Date</option>
+                  <option value="dueDate">{t("sort_due")}</option>
+                  <option value="priority">{t("sort_prio")}</option>
+                  <option value="title">{t("sort_title")}</option>
+                  <option value="createdAt">{t("sort_created")}</option>
                 </select>
 
                 {/* Voice Mode Task Button */}
                 <button
                   onClick={() => setIsVoiceModalOpen(true)}
                   className="flex items-center space-x-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs sm:text-sm px-3 sm:px-3.5 py-2 rounded-xl shadow-md shadow-purple-500/25 transition-all transform active:scale-95 flex-shrink-0"
-                  title="Voice Task Capture (Gemini AI)"
+                  title={t("voice_task")}
                 >
                   <Icon name="mic" className="w-4 h-4 animate-pulse" />
-                  <span className="hidden md:inline">Voice Task</span>
+                  <span className="hidden md:inline">{t("voice_task")}</span>
                   <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-bold ml-0.5">AI</span>
                 </button>
 
@@ -1313,7 +1908,7 @@
                   className="flex items-center space-x-1.5 bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 text-white font-semibold text-xs sm:text-sm px-3 sm:px-4 py-2 rounded-xl shadow-md shadow-brand-500/25 transition-all transform active:scale-95 flex-shrink-0"
                 >
                   <Icon name="plus" className="w-4 h-4" />
-                  <span className="hidden sm:inline">New Task</span>
+                  <span className="hidden sm:inline">{t("new_task")}</span>
                 </button>
 
                 {/* AI Key Settings Trigger */}
@@ -1373,40 +1968,40 @@
                 {currentUser ? (
                   <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/80">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>🔒 Personal Workspace</span>
+                    <span>🔒 {t("personal_workspace")}</span>
                   </div>
                 ) : (
                   <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/80">
-                    <span>🌐 Public Demo Workspace</span>
+                    <span>🌐 {t("public_demo")}</span>
                     <button 
                       onClick={() => { setAuthMode("google"); setIsAuthModalOpen(true); }}
                       className="ml-1 text-[10px] font-bold text-brand-600 dark:text-brand-400 hover:underline"
                     >
-                      (Sign in for private tasks)
+                      {t("sign_in_private")}
                     </button>
                   </div>
                 )}
                 <div className="h-7 w-px bg-slate-200 dark:bg-slate-800"></div>
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Tasks</span>
-                  <div className="text-base font-extrabold text-slate-900 dark:text-white leading-none mt-0.5">{stats.total}</div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{t("total_tasks")}</span>
+                  <div className="text-base font-extrabold text-slate-900 dark:text-white leading-none mt-0.5">{formatNum(stats.total)}</div>
                 </div>
                 <div className="h-7 w-px bg-slate-200 dark:bg-slate-800"></div>
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Completion</span>
-                  <div className="text-base font-extrabold text-emerald-600 dark:text-emerald-400 leading-none mt-0.5">{stats.rate}%</div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{t("completion")}</span>
+                  <div className="text-base font-extrabold text-emerald-600 dark:text-emerald-400 leading-none mt-0.5">{formatNum(stats.rate)}%</div>
                 </div>
                 <div className="h-7 w-px bg-slate-200 dark:bg-slate-800"></div>
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">In Progress</span>
-                  <div className="text-base font-extrabold text-brand-600 dark:text-brand-400 leading-none mt-0.5">{stats.inProgress}</div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{t("in_progress")}</span>
+                  <div className="text-base font-extrabold text-brand-600 dark:text-brand-400 leading-none mt-0.5">{formatNum(stats.inProgress)}</div>
                 </div>
                 {stats.overdue > 0 && (
                   <>
                     <div className="h-7 w-px bg-slate-200 dark:bg-slate-800"></div>
                     <div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-red-500">Overdue</span>
-                      <div className="text-base font-extrabold text-red-600 dark:text-red-400 leading-none mt-0.5">{stats.overdue}</div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-red-500">{t("overdue")}</span>
+                      <div className="text-base font-extrabold text-red-600 dark:text-red-400 leading-none mt-0.5">{formatNum(stats.overdue)}</div>
                     </div>
                   </>
                 )}
@@ -1419,7 +2014,7 @@
                     onClick={handleClearCompleted}
                     className="text-xs text-slate-500 hover:text-red-600 dark:hover:text-red-400 px-3 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                   >
-                    Clear {stats.completed} Completed
+                    {t("clear_completed", { count: formatNum(stats.completed) })}
                   </button>
                 )}
               </div>
@@ -1436,14 +2031,14 @@
                       <div className="w-14 h-14 mx-auto rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-400 flex items-center justify-center mb-4">
                         <Icon name="checkCircle" className="w-8 h-8" />
                       </div>
-                      <h3 className="text-lg font-bold text-slate-900 dark:text-white">All Clean & Organized!</h3>
-                      <p className="text-sm text-slate-500 max-w-sm mx-auto mt-1">No tasks matched your filter criteria or you've completed everything on this list.</p>
+                      <h3 className="text-lg font-bold text-slate-900 dark:text-white">{t("empty_title")}</h3>
+                      <p className="text-sm text-slate-500 max-w-sm mx-auto mt-1">{t("empty_desc")}</p>
                       <button
                         onClick={() => { setEditingTask(null); setIsModalOpen(true); }}
                         className="mt-5 inline-flex items-center space-x-2 bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold px-4 py-2 rounded-xl shadow"
                       >
                         <Icon name="plus" className="w-4 h-4" />
-                        <span>Create Task</span>
+                        <span>{t("create_task")}</span>
                       </button>
                     </div>
                   ) : (
@@ -1504,7 +2099,7 @@
 
                             {/* Priority Pill */}
                             <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${PRIORITIES[task.priority]?.color || PRIORITIES.medium.color}`}>
-                              {PRIORITIES[task.priority]?.label || "Medium"}
+                              {t(`prio_${task.priority || "medium"}`)}
                             </span>
 
                             {/* Due Date Indicator */}
@@ -1515,7 +2110,7 @@
                                   : "text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800"
                               }`}>
                                 <Icon name="calendar" className="w-3 h-3" />
-                                <span>{task.dueDate}</span>
+                                <span>{formatDueDate(task.dueDate)}</span>
                               </div>
                             )}
 
@@ -1758,11 +2353,13 @@
           )}
 
         </div>
+        </I18nContext.Provider>
       );
     }
 
     // --- MODAL COMPONENT ---
     function TaskModal({ task, onClose, onSave }) {
+      const { t } = useI18n();
       const [title, setTitle] = useState(task?.title || "");
       const [description, setDescription] = useState(task?.description || "");
       const [priority, setPriority] = useState(task?.priority || "medium");
@@ -1781,7 +2378,7 @@
           <div className="bg-white dark:bg-[#111827] w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
               <h3 className="font-bold text-lg text-slate-900 dark:text-white">
-                {task?.id ? "Edit Task" : "Create New Task"}
+                {task?.id ? t("edit_task") : t("create_new_task")}
               </h3>
               <button onClick={onClose} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
                 <Icon name="close" className="w-5 h-5" />
@@ -1790,54 +2387,54 @@
 
             <form onSubmit={handleSubmit} className="space-y-4 mt-4">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Title *</label>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">{t("title_label")}</label>
                 <input
                   type="text"
                   required
                   autoFocus
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Implement Webhook Handlers"
+                  placeholder={t("title_placeholder")}
                   className="w-full bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 outline-none focus:border-brand-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Description</label>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">{t("desc_label")}</label>
                 <textarea
                   rows="3"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Add context, subtasks, or architecture details..."
+                  placeholder={t("desc_placeholder")}
                   className="w-full bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 outline-none focus:border-brand-500"
                 ></textarea>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Project</label>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">{t("project_label")}</label>
                   <select
                     value={project}
                     onChange={(e) => setProject(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 outline-none"
                   >
-                    <option value="Engineering">Engineering</option>
-                    <option value="Design">Design</option>
-                    <option value="Marketing">Marketing</option>
-                    <option value="Security">Security</option>
-                    <option value="Executive">Executive</option>
+                    <option value="Engineering">{t("proj_engineering")}</option>
+                    <option value="Design">{t("proj_design")}</option>
+                    <option value="Marketing">{t("proj_marketing")}</option>
+                    <option value="Security">{t("proj_security")}</option>
+                    <option value="Executive">{t("proj_executive")}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Priority</label>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">{t("priority_label")}</label>
                   <select
                     value={priority}
                     onChange={(e) => setPriority(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 outline-none"
                   >
-                    <option value="urgent">🔴 Urgent</option>
-                    <option value="high">🟠 High</option>
-                    <option value="medium">🔵 Medium</option>
+                    <option value="urgent">🔴 {t("prio_urgent")}</option>
+                    <option value="high">🟠 {t("prio_high")}</option>
+                    <option value="medium">🔵 {t("prio_medium")}</option>
                     <option value="low">⚪ Low</option>
                   </select>
                 </div>
@@ -2188,13 +2785,14 @@
     }
 
     function VoiceAssistantSession({ onClose, onSaveTask, onUpdateTask, onDeleteTask, tasks = [], projects = [], geminiApiKey, getAuthHeaders, onOpenSettings }) {
+      const { t, lang } = useI18n();
       const [status, setStatus] = useState("idle"); // 'idle' | 'listening' | 'thinking' | 'speaking' | 'confirming' | 'error'
       const [thinkingStage, setThinkingStage] = useState("Processing your instruction...");
       const [interimText, setInterimText] = useState("");
       const [inputText, setInputText] = useState("");
       const [voiceEnabled, setVoiceEnabled] = useState(true);
       const [handsFree, setHandsFree] = useState(true);
-      const [speechLang, setSpeechLang] = useState(() => localStorage.getItem("pulsetask_voice_lang") || "en-US");
+      const [speechLang, setSpeechLang] = useState(() => localStorage.getItem("pulsetask_voice_lang") || LANG_TO_LOCALE[lang] || "en-US");
       const [speechRate, setSpeechRate] = useState(() => parseFloat(localStorage.getItem("pulsetask_voice_rate") || "1.04"));
       const [selectedVoiceURI, setSelectedVoiceURI] = useState(() => localStorage.getItem("pulsetask_voice_uri") || "");
       const [availableVoices, setAvailableVoices] = useState([]);
@@ -2898,12 +3496,12 @@
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400" aria-live="polite">
-                    {status === "listening" ? `🎙️ Listening (${speechLang})... speak naturally` :
+                    {status === "listening" ? t("voice_listening", { lang: speechLang }) :
                      status === "thinking" ? `🧠 ${thinkingStage}` :
-                     status === "speaking" ? "🔊 Speaking... (tap mic to interrupt)" :
-                     status === "confirming" ? "⚠️ Awaiting your confirmation (Yes / No)" :
-                     status === "error" ? "⚠️ Mic/network issue — tap mic to retry or type" :
-                     "Tap mic or type an instruction"}
+                     status === "speaking" ? t("voice_speaking") :
+                     status === "confirming" ? t("voice_confirming") :
+                     status === "error" ? t("voice_error") :
+                     t("voice_idle")}
                   </p>
                 </div>
               </div>
@@ -2973,16 +3571,21 @@
                     <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Language</label>
                     <select
                       value={speechLang}
-                      onChange={(e) => setSpeechLang(e.target.value)}
+                      onChange={(e) => {
+                        try { localStorage.setItem("pulsetask_voice_lang_override", "1"); } catch (_) {}
+                        setSpeechLang(e.target.value);
+                      }}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs"
                     >
                       <option value="en-US">English (US)</option>
                       <option value="en-GB">English (UK)</option>
                       <option value="en-IN">English (India)</option>
+                      <option value="te-IN">తెలుగు (Telugu)</option>
+                      <option value="hi-IN">हिन्दी (Hindi)</option>
+                      <option value="kn-IN">ಕನ್ನಡ (Kannada)</option>
                       <option value="es-ES">Español</option>
                       <option value="fr-FR">Français</option>
                       <option value="de-DE">Deutsch</option>
-                      <option value="hi-IN">हिन्दी (Hindi)</option>
                     </select>
                   </div>
                   <div>
@@ -3036,7 +3639,7 @@
             {micConsent === "prompt" && (
               <div className="px-5 py-3 bg-indigo-50 dark:bg-indigo-950/40 border-b border-indigo-200 dark:border-indigo-900/60 flex items-center justify-between gap-3 flex-shrink-0">
                 <div className="text-[11px] text-indigo-900 dark:text-indigo-200 leading-snug">
-                  <strong>Microphone & Privacy:</strong> Voice recognition uses your browser&apos;s speech service. Transcripts are not stored on PulseTask servers.
+                  <strong>{t("mic_privacy_title")}</strong> {t("mic_privacy_desc")}
                 </div>
                 <div className="flex items-center space-x-1.5 flex-shrink-0">
                   <button
@@ -3049,7 +3652,7 @@
                     }}
                     className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
                   >
-                    Allow Mic
+                    {t("allow_mic")}
                   </button>
                   <button
                     type="button"
@@ -3059,7 +3662,7 @@
                     }}
                     className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-semibold"
                   >
-                    Text Only
+                    {t("text_only")}
                   </button>
                 </div>
               </div>
@@ -3398,6 +4001,7 @@
 
     // --- AUTH MODAL (LOGIN, REGISTRATION, FORGOT PASSWORD & REAL GOOGLE SIGN-IN VIA CLERK) ---
     function AuthModal({ isOpen, onClose, onAuthSuccess, initialMode = "login", isMandatory = false }) {
+      const { t, localizeError } = useI18n();
       const [mode, setMode] = useState(initialMode); // 'login' | 'register' | 'forgot' | 'google'
       const [email, setEmail] = useState("");
       const [password, setPassword] = useState("");
@@ -3506,7 +4110,7 @@
           });
           const data = await res.json();
           if (!res.ok) {
-            throw new Error(data.detail || "Authentication failed. Check your credentials.");
+            throw new Error(localizeError(data, "Authentication failed. Check your credentials."));
           }
           onAuthSuccess(data);
           if (!isMandatory && onClose) onClose();
@@ -3685,10 +4289,10 @@
           {mode !== "google" && (
             <h2 className="text-2xl font-bold text-slate-800 dark:text-white mb-6">
               {mode === "login" 
-                ? "Login to your Account" 
+                ? t("login_title") 
                 : mode === "register" 
-                ? "Create your Account" 
-                : "Reset your Password"}
+                ? t("register_title") 
+                : t("forgot_title")}
             </h2>
           )}
 
@@ -3872,11 +4476,11 @@
                   className="w-full py-3.5 px-4 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 text-slate-800 dark:text-white text-sm font-semibold rounded-2xl border-2 border-slate-200 dark:border-slate-700 shadow-sm hover:shadow transition-all flex items-center justify-center space-x-3 group active:scale-[0.98] disabled:opacity-50"
                 >
                   <GoogleIcon className="w-5 h-5 flex-shrink-0 group-hover:scale-110 transition-transform" />
-                  <span>Continue with Google</span>
+                  <span>{t("continue_google")}</span>
                 </button>
                 <div className="flex items-center my-4">
                   <div className="flex-1 border-t border-slate-200 dark:border-slate-800"></div>
-                  <span className="px-3 text-xs text-slate-400 font-medium">or continue with email</span>
+                  <span className="px-3 text-xs text-slate-400 font-medium">{t("or_email")}</span>
                   <div className="flex-1 border-t border-slate-200 dark:border-slate-800"></div>
                 </div>
               </div>
@@ -3888,7 +4492,7 @@
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Email"
+                    placeholder={t("email_placeholder")}
                     className="w-full text-sm px-4 py-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 shadow-sm transition-all"
                   />
                 </div>
@@ -3900,7 +4504,7 @@
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Password"
+                    placeholder={t("password_placeholder")}
                     className="w-full text-sm px-4 py-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 shadow-sm transition-all"
                   />
                 </div>
@@ -3912,7 +4516,7 @@
                       onClick={() => { setMode("forgot"); setError(null); setSuccessMessage(null); }}
                       className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
                     >
-                      Forgot password?
+                      {t("forgot_password")}
                     </button>
                   </div>
                 )}
@@ -3925,7 +4529,7 @@
                       minLength={6}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Confirm Password"
+                      placeholder={t("confirm_password_placeholder")}
                       className="w-full text-sm px-4 py-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 shadow-sm transition-all"
                     />
                   </div>
@@ -3937,7 +4541,7 @@
                   disabled={loading}
                   className="w-full py-3.5 px-4 bg-[#1e3a8a] hover:bg-[#172554] text-white text-sm font-semibold rounded-xl shadow-lg shadow-blue-900/20 transition-all transform active:scale-[0.98] disabled:opacity-50 mt-2"
                 >
-                  {loading ? "Please wait..." : mode === "login" ? "Sign in" : "Sign up"}
+                  {loading ? t("please_wait") : mode === "login" ? t("sign_in") : t("sign_up")}
                 </button>
               </form>
 
@@ -3945,18 +4549,18 @@
               <div className="text-center text-xs text-slate-500 dark:text-slate-400 mt-6">
                 {mode === "login" ? (
                   <span>
-                    Don't have an account?{" "}
+                    {t("no_account")}{" "}
                     <button
                       type="button"
                       onClick={() => { setMode("register"); setError(null); }}
                       className="text-blue-700 dark:text-blue-400 font-semibold hover:underline ml-1"
                     >
-                      Sign up
+                      {t("sign_up")}
                     </button>
                   </span>
                 ) : (
                   <span>
-                    Already have an account?{" "}
+                    {t("have_account")}{" "}
                     <button
                       type="button"
                       onClick={() => { setMode("login"); setError(null); }}

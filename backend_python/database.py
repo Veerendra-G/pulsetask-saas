@@ -56,6 +56,7 @@ def init_db():
             cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_created ON tasks(user_id, created_at DESC);")
             cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(512);")
             cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS provider VARCHAR(32) DEFAULT 'local';")
+            cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_lang VARCHAR(8) DEFAULT 'en';")
             cur.execute("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS password_reset_tokens (

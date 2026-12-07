@@ -67,6 +67,42 @@ async def add_request_id_header(request: Request, call_next):
     return response
 
 
+_ERROR_CODE_MAP = {
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    422: "VALIDATION_ERROR",
+    429: "RATE_LIMITED",
+}
+
+
+def _derive_error_code(exc: HTTPException) -> str:
+    detail = str(exc.detail or "").lower()
+    if "already registered" in detail:
+        return "EMAIL_ALREADY_REGISTERED"
+    if "invalid email or password" in detail:
+        return "INVALID_CREDENTIALS"
+    if "oauth verification" in detail:
+        return "OAUTH_VERIFICATION_FAILED"
+    if "password reset token" in detail:
+        return "INVALID_RESET_TOKEN"
+    if "refresh token" in detail:
+        return "INVALID_REFRESH_TOKEN"
+    if "authentication required" in detail:
+        return "AUTH_REQUIRED"
+    return _ERROR_CODE_MAP.get(exc.status_code, f"HTTP_{exc.status_code}")
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "errorCode": _derive_error_code(exc)},
+        headers=exc.headers,
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     request_id = getattr(request.state, "request_id", "unknown")

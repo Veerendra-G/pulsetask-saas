@@ -114,7 +114,12 @@ class UserResponse(BaseModel):
     name: Optional[str] = ""
     avatarUrl: Optional[str] = None
     provider: Optional[str] = "local"
+    preferredLang: Optional[str] = "en"
     createdAt: Optional[datetime] = None
+
+
+class UserPreferencesUpdate(BaseModel):
+    preferredLang: Literal["en", "te", "hi", "kn"]
 
 
 class AuthResponse(BaseModel):
