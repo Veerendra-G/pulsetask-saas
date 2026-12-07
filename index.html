@@ -3216,7 +3216,18 @@
                           }
                         },
                         targetTaskId: { type: "STRING", nullable: true },
-                        updates: { type: "OBJECT", nullable: true }
+                        updates: {
+                          type: "OBJECT",
+                          nullable: true,
+                          properties: {
+                            title: { type: "STRING" },
+                            description: { type: "STRING" },
+                            status: { type: "STRING", enum: ["todo", "in_progress", "review", "completed"] },
+                            priority: { type: "STRING", enum: ["urgent", "high", "medium", "low"] },
+                            project: { type: "STRING" },
+                            dueDate: { type: "STRING", nullable: true }
+                          }
+                        }
                       },
                       required: ["reply", "action"]
                     },
